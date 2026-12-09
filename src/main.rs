@@ -3,11 +3,13 @@
 mod causes;
 mod model;
 mod presentmon_csv;
+mod record;
 mod report;
 mod session;
 mod stats;
 mod stutter;
 mod telemetry_io;
+mod win;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};

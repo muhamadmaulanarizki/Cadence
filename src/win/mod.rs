@@ -1,0 +1,12 @@
+//! Implementasi khusus Windows. Hanya memakai API terdokumentasi (tanpa driver kernel).
+//! Logika murni (tanpa cfg) bisa dites di semua platform.
+
+pub mod cpu;
+#[cfg(any(windows, feature = "wincheck"))]
+pub mod gpu;
+#[cfg(any(windows, feature = "wincheck"))]
+pub mod pdh;
+#[cfg(any(windows, feature = "wincheck"))]
+pub mod system;
+#[cfg(any(windows, feature = "wincheck"))]
+pub mod sampler;

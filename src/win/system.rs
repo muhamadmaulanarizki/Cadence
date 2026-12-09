@@ -1,0 +1,96 @@
+//! Info sistem: QPC, hak admin, status AC, power plan, RAM, proses teratas.
+
+use windows::core::GUID;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::Win32::System::Power::{GetSystemPowerStatus, PowerGetActiveScheme, PowerReadFriendlyName, SYSTEM_POWER_STATUS};
+use windows::Win32::System::Registry::HKEY;
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+pub fn qpc_freq() -> f64 {
+    let mut f = 0i64;
+    let _ = unsafe { QueryPerformanceFrequency(&mut f) };
+    f as f64
+}
+
+pub fn qpc_now_s(freq: f64) -> f64 {
+    let mut c = 0i64;
+    let _ = unsafe { QueryPerformanceCounter(&mut c) };
+    c as f64 / freq
+}
+
+pub fn is_elevated() -> bool {
+    unsafe {
+        let mut tok = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok).is_err() {
+            return false;
+        }
+        let mut elev = TOKEN_ELEVATION::default();
+        let mut ret = 0u32;
+        let ok = GetTokenInformation(
+            tok,
+            TokenElevation,
+            Some(&mut elev as *mut _ as *mut core::ffi::c_void),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret,
+        )
+        .is_ok();
+        let _ = CloseHandle(tok);
+        ok && elev.TokenIsElevated != 0
+    }
+}
+
+/// Some(true) = dicolok, Some(false) = baterai, None = tidak diketahui.
+pub fn ac_online() -> Option<bool> {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut s) }.ok()?;
+    match s.ACLineStatus {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+/// GUID power plan aktif dalam format "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c".
+pub fn active_plan_guid() -> Option<GUID> {
+    unsafe {
+        let mut p: *mut GUID = std::ptr::null_mut();
+        if PowerGetActiveScheme(HKEY::default(), &mut p).is_err() || p.is_null() {
+            return None;
+        }
+        let g = *p;
+        let _ = LocalFree(HLOCAL(p as *mut core::ffi::c_void));
+        Some(g)
+    }
+}
+
+pub fn guid_string(g: &GUID) -> String {
+    format!("{g:?}").to_ascii_lowercase()
+}
+
+pub fn plan_name(g: &GUID) -> String {
+    unsafe {
+        let mut size = 0u32;
+        let _ = PowerReadFriendlyName(HKEY::default(), Some(g), None, None, None, &mut size);
+        if size == 0 {
+            return guid_string(g);
+        }
+        let mut buf = vec![0u8; size as usize];
+        if PowerReadFriendlyName(HKEY::default(), Some(g), None, None, Some(buf.as_mut_ptr()), &mut size).is_err() {
+            return guid_string(g);
+        }
+        let wide: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+        String::from_utf16_lossy(&wide)
+    }
+}
+
+/// (terpakai MB, total MB)
+pub fn memory_mb() -> (u64, u64) {
+    let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    if unsafe { GlobalMemoryStatusEx(&mut m) }.is_err() {
+        return (0, 0);
+    }
+    ((m.ullTotalPhys - m.ullAvailPhys) / 1_048_576, m.ullTotalPhys / 1_048_576)
+}
