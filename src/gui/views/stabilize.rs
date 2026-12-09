@@ -1,7 +1,6 @@
 use crate::gui::app::StabilApp;
 use crate::gui::theme::{card_frame, pill_badge, Palette};
 use eframe::egui::{self, Color32, CornerRadius, Stroke, Vec2};
-use stabil::profile::is_protected;
 
 pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
     let is_running = app.apply_worker.is_some();
@@ -231,11 +230,27 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
             });
 
         ui.add_space(12.0);
-        ui.label(
-            egui::RichText::new("Background Apps to Demote (Efficiency Mode / EcoQoS)")
-                .size(12.5)
-                .color(pal.text_secondary),
-        );
+        let is_scanning = app.scan_rx.is_some();
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Background Apps to Demote (Efficiency Mode / EcoQoS)")
+                    .size(12.5)
+                    .color(pal.text_secondary),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let scan_label = if is_scanning { "Scanning…" } else { "Auto Scan" };
+                if ui
+                    .add_enabled(
+                        !is_running && !is_scanning,
+                        egui::Button::new(egui::RichText::new(scan_label).size(11.5))
+                            .corner_radius(CornerRadius::same(7)),
+                    )
+                    .clicked()
+                {
+                    app.start_auto_scan();
+                }
+            });
+        });
         ui.add_space(4.0);
 
         let mut remove_idx: Option<usize> = None;
@@ -296,6 +311,117 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
             app.demote_list.remove(i);
         }
 
+        if app.show_scan_panel {
+            ui.add_space(8.0);
+            egui::Frame::new()
+                .fill(pal.card_bg_subtle)
+                .stroke(Stroke::new(1.0_f32, pal.border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Detected Background Apps")
+                                .size(12.5)
+                                .strong()
+                                .color(pal.text_primary),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new("Close").size(11.5))
+                                        .corner_radius(CornerRadius::same(6)),
+                                )
+                                .clicked()
+                            {
+                                app.show_scan_panel = false;
+                                app.scanned_apps.clear();
+                            }
+                        });
+                    });
+
+                    ui.add_space(6.0);
+
+                    if is_scanning {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                egui::RichText::new("Scanning running apps…")
+                                    .size(12.0)
+                                    .color(pal.text_secondary),
+                            );
+                        });
+                    } else if app.scanned_apps.is_empty() {
+                        ui.label(
+                            egui::RichText::new("No heavy background apps detected right now.")
+                                .size(12.0)
+                                .color(pal.text_muted),
+                        );
+                    } else {
+                        let mut add_name: Option<String> = None;
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 5.0;
+                            for cand in &app.scanned_apps {
+                                let label = if cand.instances > 1 {
+                                    format!("{} ({})", cand.name, cand.instances)
+                                } else {
+                                    cand.name.clone()
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(label)
+                                            .size(12.0)
+                                            .color(pal.text_primary),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.add_enabled_ui(!is_running, |ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new("+ Add").size(11.5),
+                                                        )
+                                                        .corner_radius(CornerRadius::same(6)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    add_name = Some(cand.name.clone());
+                                                }
+                                            });
+                                            pill_badge(
+                                                ui,
+                                                &format!("{} MB", cand.ram_mb),
+                                                pal.text_secondary,
+                                                pal.card_bg,
+                                            );
+                                            pill_badge(
+                                                ui,
+                                                &format!("{:.1}% CPU", cand.cpu_pct),
+                                                pal.accent,
+                                                pal.card_bg,
+                                            );
+                                        },
+                                    );
+                                });
+                            }
+                        });
+                        if let Some(name) = add_name {
+                            app.try_add_demote(&name);
+                        }
+                    }
+
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "Tip: recording or voice apps (OBS, Discord) may stutter when demoted.",
+                        )
+                        .size(11.0)
+                        .color(pal.text_muted),
+                    );
+                });
+        }
+
         ui.add_space(8.0);
         ui.add_enabled_ui(!is_running, |ui| {
             ui.horizontal(|ui| {
@@ -312,17 +438,9 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                     .clicked();
                 let enter_pressed = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if add_clicked || enter_pressed {
-                    let clean = app.new_demote_input.trim().to_ascii_lowercase();
-                    if !clean.is_empty() {
-                        if is_protected(&clean, &app.game_exe) {
-                            app.set_banner(
-                                format!("'{clean}' is a protected system/game/anti-cheat process and cannot be demoted."),
-                                true,
-                            );
-                        } else if !app.demote_list.contains(&clean) {
-                            app.demote_list.push(clean);
-                            app.new_demote_input.clear();
-                        }
+                    let input = app.new_demote_input.clone();
+                    if app.try_add_demote(&input) {
+                        app.new_demote_input.clear();
                     }
                 }
             });

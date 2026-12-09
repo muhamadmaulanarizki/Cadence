@@ -50,6 +50,11 @@ pub struct StabilApp {
     pub compare_b: Option<PathBuf>,
     pub comparison: Option<compare::Comparison>,
 
+    // Auto scan state
+    pub scanned_apps: Vec<profile::ScannedApp>,
+    pub show_scan_panel: bool,
+    pub scan_rx: Option<std::sync::mpsc::Receiver<Vec<profile::ScannedApp>>>,
+
     // Toast / Banner
     pub banner: Option<(String, bool)>,
 }
@@ -108,6 +113,9 @@ impl StabilApp {
             compare_a: None,
             compare_b: None,
             comparison: None,
+            scanned_apps: Vec::new(),
+            show_scan_panel: false,
+            scan_rx: None,
             banner: None,
         };
 
@@ -160,6 +168,42 @@ impl StabilApp {
 
     pub fn set_banner(&mut self, msg: String, is_error: bool) {
         self.banner = Some((msg, is_error));
+    }
+
+    pub fn start_auto_scan(&mut self) {
+        if self.scan_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let game = self.game_exe.clone();
+        let demoted = self.demote_list.clone();
+        std::thread::spawn(move || {
+            let procs = win::scan::snapshot_processes();
+            let ranked = profile::rank_scan_candidates(&procs, &game, &demoted);
+            let _ = tx.send(ranked);
+        });
+        self.show_scan_panel = true;
+        self.scan_rx = Some(rx);
+    }
+
+    pub fn try_add_demote(&mut self, name: &str) -> bool {
+        let clean = name.trim().to_ascii_lowercase();
+        if clean.is_empty() {
+            return false;
+        }
+        if profile::is_protected(&clean, &self.game_exe) {
+            self.set_banner(
+                format!("'{clean}' is a protected system/game/anti-cheat process and cannot be demoted."),
+                true,
+            );
+            return false;
+        }
+        if self.demote_list.contains(&clean) {
+            return false;
+        }
+        self.demote_list.push(clean.clone());
+        self.scanned_apps.retain(|a| a.name != clean);
+        true
     }
 
     pub fn relaunch_as_admin(&mut self) {
@@ -356,6 +400,20 @@ impl StabilApp {
                 self.set_banner(format!("Recording error: {e}"), true);
             }
         }
+
+        if let Some(rx) = &self.scan_rx {
+            match rx.try_recv() {
+                Ok(apps) => {
+                    self.scanned_apps = apps;
+                    self.scan_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.scan_rx = None;
+                    self.set_banner("Auto scan failed.".into(), true);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
     }
 
     fn shutdown_workers(&mut self) {
@@ -379,7 +437,7 @@ impl eframe::App for StabilApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_workers();
-        if self.apply_worker.is_some() || self.record_worker.is_some() {
+        if self.apply_worker.is_some() || self.record_worker.is_some() || self.scan_rx.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
 

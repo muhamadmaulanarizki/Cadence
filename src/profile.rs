@@ -36,10 +36,89 @@ pub fn is_protected(name: &str, game: &str) -> bool {
     if n == game.trim().to_ascii_lowercase() {
         return true;
     }
-    PROTECTED.iter().any(|p| match p.strip_suffix('*') {
+    matches_pattern(PROTECTED, &n)
+}
+
+fn matches_pattern(list: &[&str], n: &str) -> bool {
+    list.iter().any(|p| match p.strip_suffix('*') {
         Some(prefix) => n.starts_with(prefix),
         None => n == *p,
     })
+}
+
+pub const SCAN_EXCLUSIONS: &[&str] = &[
+    "msmpeng.exe", "nissrv.exe", "mpdefendercoreservice.exe", "securityhealthservice.exe",
+    "nvcontainer.exe", "nvdisplay.container.exe",
+    "amdfendrsr.exe", "atieclxx.exe", "radeonsoftware.exe",
+    "igfx*",
+    "memory compression", "registry", "secure system", "system idle process",
+];
+
+/// One raw process sample (before grouping).
+#[derive(Debug, Clone)]
+pub struct RawProc {
+    pub name: String,
+    pub ram_mb: u64,
+    pub cpu_pct: f32,
+    pub in_system_dir: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScannedApp {
+    pub name: String,
+    pub instances: usize,
+    pub ram_mb: u64,
+    pub cpu_pct: f32,
+}
+
+pub fn is_scan_excluded(name: &str, game: &str) -> bool {
+    if is_protected(name, game) {
+        return true;
+    }
+    let n = name.trim().to_ascii_lowercase();
+    matches_pattern(SCAN_EXCLUSIONS, &n)
+}
+
+pub fn rank_scan_candidates(procs: &[RawProc], game: &str, demoted: &[String]) -> Vec<ScannedApp> {
+    use std::collections::HashMap;
+
+    let mut groups: HashMap<String, (usize, u64, f32)> = HashMap::new();
+    for p in procs {
+        if p.in_system_dir {
+            continue;
+        }
+        let n = p.name.trim().to_ascii_lowercase();
+        if n.is_empty() || is_scan_excluded(&n, game) {
+            continue;
+        }
+        if demoted.iter().any(|d| d.trim().eq_ignore_ascii_case(&n)) {
+            continue;
+        }
+        let entry = groups.entry(n).or_insert((0, 0, 0.0));
+        entry.0 += 1;
+        entry.1 += p.ram_mb;
+        entry.2 += p.cpu_pct;
+    }
+
+    let mut apps: Vec<ScannedApp> = groups
+        .into_iter()
+        .filter(|(_, (_, ram_mb, cpu_pct))| !(*cpu_pct < 0.5 && *ram_mb < 30))
+        .map(|(name, (instances, ram_mb, cpu_pct))| ScannedApp {
+            name,
+            instances,
+            ram_mb,
+            cpu_pct,
+        })
+        .collect();
+
+    apps.sort_by(|a, b| {
+        b.cpu_pct
+            .total_cmp(&a.cpu_pct)
+            .then_with(|| b.ram_mb.cmp(&a.ram_mb))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    apps.truncate(8);
+    apps
 }
 
 /// Rentang timer resolution yang masuk akal di Windows (0.5 ms minimum hardware, 15.6 ms default).
@@ -128,5 +207,77 @@ mod tests {
         let p = load_profile(include_str!("../profiles/valorant.toml")).unwrap();
         assert_eq!(p.game, "VALORANT-Win64-Shipping.exe");
         assert!(p.demote.contains(&"discord.exe".to_string()));
+    }
+
+    #[test]
+    fn scan_excludes_system_and_protected() {
+        let procs = vec![
+            RawProc { name: "svchost.exe".into(), ram_mb: 500, cpu_pct: 20.0, in_system_dir: true },
+            RawProc { name: "explorer.exe".into(), ram_mb: 300, cpu_pct: 15.0, in_system_dir: true },
+            RawProc { name: "MsMpEng.exe".into(), ram_mb: 450, cpu_pct: 18.0, in_system_dir: false },
+            RawProc { name: "vgc.exe".into(), ram_mb: 100, cpu_pct: 12.0, in_system_dir: false },
+            RawProc { name: "Memory Compression".into(), ram_mb: 400, cpu_pct: 10.0, in_system_dir: false },
+            RawProc { name: "valorant-win64-shipping.exe".into(), ram_mb: 2500, cpu_pct: 40.0, in_system_dir: false },
+        ];
+        let out = rank_scan_candidates(&procs, "VALORANT-Win64-Shipping.exe", &[]);
+        assert!(out.is_empty(), "expected all excluded, got: {out:?}");
+    }
+
+    #[test]
+    fn scan_allows_user_apps() {
+        let procs = vec![
+            RawProc { name: "discord.exe".into(), ram_mb: 400, cpu_pct: 2.0, in_system_dir: false },
+            RawProc { name: "chrome.exe".into(), ram_mb: 800, cpu_pct: 4.0, in_system_dir: false },
+            RawProc { name: "mysqld.exe".into(), ram_mb: 600, cpu_pct: 1.5, in_system_dir: false },
+        ];
+        let out = rank_scan_candidates(&procs, "VALORANT-Win64-Shipping.exe", &[]);
+        let names: Vec<&str> = out.iter().map(|a| a.name.as_str()).collect();
+        assert!(names.contains(&"discord.exe"));
+        assert!(names.contains(&"chrome.exe"));
+        assert!(names.contains(&"mysqld.exe"));
+    }
+
+    #[test]
+    fn scan_groups_by_lowercase_name() {
+        let procs = vec![
+            RawProc { name: "Chrome.exe".into(), ram_mb: 100, cpu_pct: 1.0, in_system_dir: false },
+            RawProc { name: "chrome.exe".into(), ram_mb: 250, cpu_pct: 2.5, in_system_dir: false },
+            RawProc { name: "CHROME.EXE".into(), ram_mb: 150, cpu_pct: 0.5, in_system_dir: false },
+        ];
+        let out = rank_scan_candidates(&procs, "VALORANT-Win64-Shipping.exe", &[]);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].name, "chrome.exe");
+        assert_eq!(out[0].instances, 3);
+        assert_eq!(out[0].ram_mb, 500);
+        assert!((out[0].cpu_pct - 4.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn scan_skips_already_demoted_and_tiny() {
+        let procs = vec![
+            RawProc { name: "discord.exe".into(), ram_mb: 500, cpu_pct: 5.0, in_system_dir: false },
+            RawProc { name: "tiny.exe".into(), ram_mb: 10, cpu_pct: 0.1, in_system_dir: false },
+            RawProc { name: "obs64.exe".into(), ram_mb: 250, cpu_pct: 3.0, in_system_dir: false },
+        ];
+        let demoted = vec!["discord.exe".to_string()];
+        let out = rank_scan_candidates(&procs, "VALORANT-Win64-Shipping.exe", &demoted);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].name, "obs64.exe");
+    }
+
+    #[test]
+    fn scan_sorts_by_cpu_and_caps_at_8() {
+        let procs: Vec<RawProc> = (1..=10)
+            .map(|i| RawProc {
+                name: format!("app{i}.exe"),
+                ram_mb: 100,
+                cpu_pct: i as f32,
+                in_system_dir: false,
+            })
+            .collect();
+        let out = rank_scan_candidates(&procs, "VALORANT-Win64-Shipping.exe", &[]);
+        assert_eq!(out.len(), 8);
+        assert_eq!(out[0].name, "app10.exe");
+        assert_eq!(out[7].name, "app3.exe");
     }
 }

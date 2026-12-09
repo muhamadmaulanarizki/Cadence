@@ -14,3 +14,5 @@ pub mod sampler;
 pub mod presentmon;
 #[cfg(any(windows, feature = "wincheck"))]
 pub mod control;
+#[cfg(any(windows, feature = "wincheck"))]
+pub mod scan;
