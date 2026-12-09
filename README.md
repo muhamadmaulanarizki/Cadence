@@ -21,6 +21,7 @@ Built with pure Rust (`eframe`/`egui` + Win32 APIs), **Cadence** uses minimal me
   - Three streamlined workspaces: **Stabilize**, **Record & Diagnose**, and **Compare**.
 - **Safe Frame-Time Stabilization (`Stabilize`):**
   - Dynamically moves distracting background apps (e.g., Discord, browsers, updaters, indexers) into Windows **Efficiency Mode (`EcoQoS`)** + `Below Normal` priority — ideal for hybrid Intel P-Core/E-Core CPUs so performance cores stay dedicated to your game.
+  - **Smart Auto Scan:** Scans currently running background apps in a background thread, ranks them by CPU & RAM usage, filters out protected game/anti-cheat/Windows system/driver processes, and lets you add them with one click.
   - Temporarily switches to your chosen Windows Power Plan (auto-discovers installed plans via `powercfg /list`, including custom plans like ReviOS *Ultra Performance*).
   - **Journaled Auto-Revert (`state.json`):** Every change is recorded before being applied and automatically reverted when you click **Stop & Revert**, close the app, or run **Revert Leftovers** after an unexpected shutdown.
 - **Evidence-Based Recording & Diagnostics (`Record & Diagnose`):**
@@ -76,7 +77,7 @@ Compiled binaries will be created in `target\release\`:
 2. Click **Run as Admin** in the top-right titlebar (required by Windows to adjust other processes' priority/EcoQoS, switch power plans, and run PresentMon ETW sessions).
 3. In the **Stabilize** tab:
    - Verify your protected game executable (default: `VALORANT-Win64-Shipping.exe`).
-   - Select your desired **Power Plan** and customize the **Background Apps (EcoQoS)** list, then click **Save Profile**.
+   - Select your desired **Power Plan** and customize the **Background Apps (EcoQoS)** list (manually or via **Auto Scan**), then click **Save Profile**.
    - Click **Start Stabilizing** and minimize Cadence while playing.
    - Click **Stop & Revert** (or close Cadence) when finished to restore all priorities and your original power plan.
 4. *(Optional)* In **Record & Diagnose**, click **Start Recording** during a match, then inspect your metrics, stutter causes, and **Open HTML Report**, or compare two sessions in the **Compare** tab.
