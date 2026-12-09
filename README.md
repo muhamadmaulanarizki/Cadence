@@ -36,7 +36,7 @@ Hasilnya di `target\release\stabil.exe`. Kalau repo ini di-push ke GitHub, workf
 
 ## Cara pakai (Valorant)
 
-Semua perintah `record`, `apply`, dan `revert` harus dijalankan dari terminal **Run as administrator**.
+Semua perintah `record`, `apply`, dan `revert` harus dijalankan dari terminal **Run as administrator**. Masuk dulu ke folder stabil (`cd C:\path\ke\stabil`) supaya path profil di bawah ini cocok. Rekaman selalu disimpan di folder `sessions` di sebelah `stabil.exe`.
 
 **1. Rekam baseline** (1 match Deathmatch, kondisi seperti biasa, Discord terbuka):
 

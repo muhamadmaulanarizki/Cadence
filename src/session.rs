@@ -46,3 +46,20 @@ impl SessionDir {
         serde_json::from_str(&text).context("meta.json rusak")
     }
 }
+
+/// Folder sesi default: `sessions` di sebelah stabil.exe (bukan direktori kerja, yang di terminal
+/// Administrator biasanya C:\\Windows\\System32).
+pub fn default_sessions_dir(exe: &Path) -> PathBuf {
+    exe.parent().unwrap_or(Path::new(".")).join("sessions")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sessions_default_next_to_exe() {
+        let exe = Path::new("/tools/stabil/stabil.exe");
+        assert_eq!(default_sessions_dir(exe), Path::new("/tools/stabil/sessions"));
+    }
+}

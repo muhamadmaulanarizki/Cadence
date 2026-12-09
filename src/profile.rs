@@ -52,6 +52,9 @@ pub fn load_profile(text: &str) -> Result<Profile> {
     if let Some(bad) = demote.iter().find(|d| is_protected(d, &raw.game)) {
         bail!("'{bad}' ada di daftar demote tetapi merupakan proses yang dilindungi (game, anti-cheat, atau sistem)");
     }
+    if let Some(plan) = &raw.power_plan {
+        crate::apply::resolve_plan(plan)?;
+    }
     if let Some(ms) = raw.timer_resolution_ms {
         if !(TIMER_MIN_MS..=TIMER_MAX_MS).contains(&ms) {
             bail!("timer_resolution_ms harus antara {TIMER_MIN_MS} dan {TIMER_MAX_MS}");
@@ -112,6 +115,12 @@ mod tests {
         assert!(load_profile("game = \"g.exe\"\ntimer_resolution_ms = 0.1\n").is_err());
         assert!(load_profile("game = \"g.exe\"\ntimer_resolution_ms = 20.0\n").is_err());
         assert!(load_profile("game = \"g.exe\"\ndemotee = []\n").is_err());
+    }
+
+    #[test]
+    fn profile_rejects_bad_power_plan() {
+        let err = load_profile("game = \"g.exe\"\npower_plan = \"turbo\"\n").unwrap_err();
+        assert!(err.to_string().contains("power_plan"), "{err}");
     }
 
     #[test]

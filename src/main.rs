@@ -40,9 +40,9 @@ enum Cmd {
         /// Target FPS (mis. refresh rate monitor). Frame di bawah ini dihitung stutter.
         #[arg(long)]
         target_fps: Option<u32>,
-        /// Folder induk untuk sesi
-        #[arg(long, default_value = "sessions")]
-        out: PathBuf,
+        /// Folder induk untuk sesi (default: folder `sessions` di sebelah stabil.exe)
+        #[arg(long)]
+        out: Option<PathBuf>,
         /// Lokasi PresentMon.exe (default: di sebelah stabil.exe)
         #[arg(long)]
         presentmon: Option<PathBuf>,
@@ -71,7 +71,13 @@ enum Cmd {
 
 fn run() -> Result<i32> {
     match Cli::parse().cmd {
-        Cmd::Record { process, target_fps, out, presentmon } => record_cmd(&process, target_fps, &out, presentmon),
+        Cmd::Record { process, target_fps, out, presentmon } => {
+            let out = match out {
+                Some(o) => o,
+                None => session::default_sessions_dir(&std::env::current_exe()?),
+            };
+            record_cmd(&process, target_fps, &out, presentmon)
+        }
         Cmd::Apply { profile } => apply_cmd(Some(&profile)),
         Cmd::Revert => apply_cmd(None),
         Cmd::Compare { a, b } => {
