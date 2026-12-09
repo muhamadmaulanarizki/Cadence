@@ -16,6 +16,12 @@ pub struct Gpu {
     nvml: Option<Nvml>,
 }
 
+impl Default for Gpu {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Gpu {
     pub fn new() -> Self {
         let nvml = match Nvml::init() {

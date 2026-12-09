@@ -41,6 +41,12 @@ pub struct WinControl {
     timer_set: bool,
 }
 
+impl Default for WinControl {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl WinControl {
     pub fn new() -> Self {
         Self { timer_set: false }

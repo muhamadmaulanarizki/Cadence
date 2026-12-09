@@ -84,6 +84,12 @@ pub struct SysProbe {
     sys: System,
 }
 
+impl Default for SysProbe {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SysProbe {
     pub fn new() -> Self {
         Self { sys: System::new() }

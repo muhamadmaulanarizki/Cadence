@@ -73,8 +73,8 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                     }
                 }
 
-                if !is_running {
-                    if ui
+                if !is_running
+                    && ui
                         .add_enabled(
                             app.is_admin,
                             egui::Button::new(egui::RichText::new("Revert Leftovers").size(12.0))
@@ -83,9 +83,8 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                         )
                         .on_hover_text("Restore any leftover priority or power plan changes from a previous crash")
                         .clicked()
-                    {
-                        app.revert_leftovers();
-                    }
+                {
+                    app.revert_leftovers();
                 }
             });
         });
@@ -240,40 +239,59 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
         ui.add_space(4.0);
 
         let mut remove_idx: Option<usize> = None;
-        let chips_w = ui.available_width();
-        ui.allocate_ui_with_layout(
-            Vec2::new(chips_w, 0.0),
-            egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
-            |ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                for (idx, proc_name) in app.demote_list.iter().enumerate() {
-                    egui::Frame::new()
-                        .fill(pal.card_bg_subtle)
-                        .stroke(Stroke::new(1.0_f32, pal.border))
-                        .corner_radius(CornerRadius::same(14))
-                        .inner_margin(egui::Margin::symmetric(10, 4))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                ui.label(egui::RichText::new(proc_name).size(12.0).color(pal.text_primary));
-                                if !is_running {
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                egui::RichText::new("x").size(11.0).color(pal.text_muted),
+        let max_row_w = (ui.available_width() - 8.0).max(320.0);
+        let mut rows: Vec<Vec<(usize, String)>> = vec![Vec::new()];
+        let mut cur_w = 0.0_f32;
+        for (idx, proc_name) in app.demote_list.iter().enumerate() {
+            // Conservative pill width estimate (text + padding + remove button + spacing)
+            let est_w = (proc_name.len() as f32) * 7.2 + if is_running { 28.0 } else { 46.0 };
+            if !rows.last().unwrap().is_empty() && cur_w + est_w > max_row_w {
+                rows.push(Vec::new());
+                cur_w = 0.0;
+            }
+            cur_w += est_w + 8.0;
+            rows.last_mut().unwrap().push((idx, proc_name.clone()));
+        }
+
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            for row in rows {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for (idx, proc_name) in row {
+                        egui::Frame::new()
+                            .fill(pal.card_bg_subtle)
+                            .stroke(Stroke::new(1.0_f32, pal.border))
+                            .corner_radius(CornerRadius::same(14))
+                            .inner_margin(egui::Margin::symmetric(10, 4))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.label(
+                                        egui::RichText::new(&proc_name)
+                                            .size(12.0)
+                                            .color(pal.text_primary),
+                                    );
+                                    if !is_running
+                                        && ui
+                                            .add(
+                                                egui::Button::new(
+                                                    egui::RichText::new("x")
+                                                        .size(11.0)
+                                                        .color(pal.text_muted),
+                                                )
+                                                .frame(false),
                                             )
-                                            .frame(false),
-                                        )
-                                        .clicked()
+                                            .clicked()
                                     {
                                         remove_idx = Some(idx);
                                     }
-                                }
+                                });
                             });
-                        });
-                }
-            },
-        );
+                    }
+                });
+            }
+        });
         if let Some(i) = remove_idx {
             app.demote_list.remove(i);
         }

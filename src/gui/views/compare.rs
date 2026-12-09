@@ -138,7 +138,7 @@ fn delta_card(
 
     egui::Frame::new()
         .fill(pal.card_bg_subtle)
-        .stroke(Stroke::new(1.0, pal.border_subtle))
+        .stroke(Stroke::new(1.0_f32, pal.border_subtle))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {

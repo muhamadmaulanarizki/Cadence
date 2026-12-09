@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone)]
 pub enum ApplyEvent {
     Started { game: String },
-    Updated { demoted_count: usize, total_changes: usize, demoted_names: Vec<String> },
+    Updated { demoted_count: usize, demoted_names: Vec<String> },
     Warning(String),
     Stopped { revert_errors: Vec<String> },
     Error(String),
@@ -71,7 +71,6 @@ impl ApplyWorker {
                             .count();
                         let _ = tx.send(ApplyEvent::Updated {
                             demoted_count,
-                            total_changes: journal.changes.len(),
                             demoted_names: names,
                         });
                     }
@@ -120,7 +119,7 @@ impl ApplyWorker {
     }
 }
 
-pub fn revert_leftovers(state_path: &PathBuf) -> Result<(usize, Vec<String>)> {
+pub fn revert_leftovers(state_path: &std::path::Path) -> Result<(usize, Vec<String>)> {
     let mut ctl = win::control::WinControl::new();
     let mut journal = apply::Journal::load_or_new(state_path)?;
     let count = journal.changes.len();

@@ -7,6 +7,7 @@ pub struct TitlebarActions {
     pub relaunch_admin: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw_titlebar(
     ui: &mut egui::Ui,
     ctx: &egui::Context,
@@ -46,7 +47,7 @@ pub fn draw_titlebar(
             Pos2::new(rect.left(), rect.bottom()),
             Pos2::new(rect.right(), rect.bottom()),
         ],
-        Stroke::new(1.0, pal.border_subtle),
+        Stroke::new(1.0_f32, pal.border_subtle),
     );
 
     // macOS traffic-light buttons on the left
@@ -191,11 +192,11 @@ fn draw_traffic_dot(
     painter.circle_stroke(
         center,
         radius,
-        Stroke::new(0.6, Color32::from_rgba_unmultiplied(0, 0, 0, 45)),
+        Stroke::new(0.6_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 45)),
     );
     if hovered {
         let s = 2.6;
-        let stroke = Stroke::new(1.3, glyph_color);
+        let stroke = Stroke::new(1.3_f32, glyph_color);
         match glyph {
             'x' => {
                 painter.line_segment(

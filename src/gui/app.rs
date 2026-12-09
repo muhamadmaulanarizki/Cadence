@@ -19,7 +19,6 @@ pub struct StabilApp {
     pub is_admin: bool,
 
     // Paths
-    pub exe_dir: PathBuf,
     pub profile_path: PathBuf,
     pub state_path: PathBuf,
     pub sessions_root: PathBuf,
@@ -79,7 +78,6 @@ impl StabilApp {
             theme: ThemeMode::Dark,
             tab: Tab::Stabilize,
             is_admin: win::system::is_elevated(),
-            exe_dir,
             profile_path,
             state_path,
             sessions_root,
@@ -398,7 +396,7 @@ impl eframe::App for StabilApp {
         // Outer macOS-style rounded frame with 1px hairline border
         let outer_frame = egui::Frame::new()
             .fill(pal.window_bg)
-            .stroke(Stroke::new(1.0, pal.border))
+            .stroke(Stroke::new(1.0_f32, pal.border))
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::same(0));
 
@@ -438,7 +436,7 @@ impl eframe::App for StabilApp {
                         ui.horizontal(|ui| {
                             egui::Frame::new()
                                 .fill(pal.segment_bg)
-                                .stroke(Stroke::new(1.0, pal.border_subtle))
+                                .stroke(Stroke::new(1.0_f32, pal.border_subtle))
                                 .corner_radius(CornerRadius::same(9))
                                 .inner_margin(Margin::same(3))
                                 .show(ui, |ui| {
@@ -492,7 +490,7 @@ impl eframe::App for StabilApp {
                             };
                             egui::Frame::new()
                                 .fill(bg)
-                                .stroke(Stroke::new(1.0, fg))
+                                .stroke(Stroke::new(1.0_f32, fg))
                                 .corner_radius(CornerRadius::same(8))
                                 .inner_margin(Margin::symmetric(12, 7))
                                 .show(ui, |ui| {
@@ -522,11 +520,13 @@ impl eframe::App for StabilApp {
 
                         ui.add_space(12.0);
 
-                        egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
-                            Tab::Stabilize => views::stabilize::show(ui, self, pal),
-                            Tab::Record => views::record::show(ui, self, pal),
-                            Tab::Compare => views::compare::show(ui, self, pal),
-                        });
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| match self.tab {
+                                Tab::Stabilize => views::stabilize::show(ui, self, pal),
+                                Tab::Record => views::record::show(ui, self, pal),
+                                Tab::Compare => views::compare::show(ui, self, pal),
+                            });
                     });
             });
     }

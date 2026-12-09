@@ -18,7 +18,6 @@ pub struct Palette {
     pub text_secondary: Color32,
     pub text_muted: Color32,
     pub accent: Color32,
-    pub accent_hover: Color32,
     pub success: Color32,
     pub success_bg: Color32,
     pub warning: Color32,
@@ -43,7 +42,6 @@ impl Palette {
                 text_secondary: Color32::from_rgb(174, 174, 184),
                 text_muted: Color32::from_rgb(122, 122, 134),
                 accent: Color32::from_rgb(10, 132, 255),
-                accent_hover: Color32::from_rgb(48, 152, 255),
                 success: Color32::from_rgb(48, 209, 88),
                 success_bg: Color32::from_rgba_unmultiplied(48, 209, 88, 28),
                 warning: Color32::from_rgb(255, 214, 10),
@@ -64,7 +62,6 @@ impl Palette {
                 text_secondary: Color32::from_rgb(99, 99, 102),
                 text_muted: Color32::from_rgb(142, 142, 147),
                 accent: Color32::from_rgb(0, 122, 255),
-                accent_hover: Color32::from_rgb(0, 102, 224),
                 success: Color32::from_rgb(36, 161, 72),
                 success_bg: Color32::from_rgba_unmultiplied(36, 161, 72, 24),
                 warning: Color32::from_rgb(198, 134, 0),
@@ -90,33 +87,33 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> Palette {
     visuals.faint_bg_color = pal.card_bg_subtle;
     visuals.extreme_bg_color = pal.segment_bg;
     visuals.window_corner_radius = CornerRadius::same(12);
-    visuals.window_stroke = Stroke::new(1.0, pal.border);
+    visuals.window_stroke = Stroke::new(1.0_f32, pal.border);
 
     visuals.widgets.noninteractive.bg_fill = pal.card_bg;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal.border_subtle);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, pal.text_primary);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, pal.border_subtle);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
 
     visuals.widgets.inactive.bg_fill = pal.card_bg_subtle;
     visuals.widgets.inactive.weak_bg_fill = pal.card_bg_subtle;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, pal.border);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, pal.text_primary);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.border);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(7);
 
     visuals.widgets.hovered.bg_fill = pal.segment_active;
     visuals.widgets.hovered.weak_bg_fill = pal.segment_active;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, pal.accent);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, pal.text_primary);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal.accent);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(7);
 
     visuals.widgets.active.bg_fill = pal.accent;
     visuals.widgets.active.weak_bg_fill = pal.accent;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, pal.accent);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, pal.accent);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
     visuals.widgets.active.corner_radius = CornerRadius::same(7);
 
     visuals.selection.bg_fill = pal.accent;
-    visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
 
     style.visuals = visuals;
     style.spacing.item_spacing = egui::vec2(10.0, 8.0);
@@ -129,7 +126,7 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> Palette {
 pub fn card_frame(pal: Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(pal.card_bg)
-        .stroke(Stroke::new(1.0, pal.border_subtle))
+        .stroke(Stroke::new(1.0_f32, pal.border_subtle))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(16, 14))
 }

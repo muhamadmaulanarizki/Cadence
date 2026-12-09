@@ -12,6 +12,12 @@ pub struct QpcClock {
     freq: f64,
 }
 
+impl Default for QpcClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl QpcClock {
     pub fn new() -> Self {
         Self { freq: system::qpc_freq() }

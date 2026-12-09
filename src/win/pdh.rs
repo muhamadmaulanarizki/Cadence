@@ -51,7 +51,11 @@ impl Counter {
     pub fn value(&self) -> Option<f64> {
         let mut v = PDH_FMT_COUNTERVALUE::default();
         let st = unsafe { PdhGetFormattedCounterValue(self.0, PDH_FMT_DOUBLE, None, &mut v) };
-        (st == 0 && v.CStatus == PDH_CSTATUS_VALID_DATA).then(|| unsafe { v.Anonymous.doubleValue })
+        if st == 0 && v.CStatus == PDH_CSTATUS_VALID_DATA {
+            Some(unsafe { v.Anonymous.doubleValue })
+        } else {
+            None
+        }
     }
 
     /// Nilai semua instance (counter wildcard `(*)`) sebagai (nama instance, nilai).
