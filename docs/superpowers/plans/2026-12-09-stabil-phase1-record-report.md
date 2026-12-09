@@ -262,3 +262,54 @@ Alur `run_record`: tunggu `probe.is_running` (cek tiap `tick*4`, cetak "menunggu
 - [ ] **Step 1:** README (Bahasa Indonesia): build (`cargo build --release` di Windows dengan toolchain MSVC), letak `PresentMon.exe`, contoh `stabil record --process VALORANT-Win64-Shipping.exe --target-fps 144`, lalu `stabil report sessions\<folder>`, plus bagian "Apa yang TIDAK dilakukan tool ini" (salin daftar larangan dari spec 5.3).
 - [ ] **Step 2: Uji lapangan (user, Windows):** rekam 1 match Deathmatch dengan Discord terbuka → `report` jalan, `report.html` tampil, minimal satu stutter terdeteksi kalau drop terjadi, tidak ada notifikasi Vanguard. Hasilnya dibawa balik untuk menentukan scope plan fase 2.
 - [ ] **Step 3: Commit** `docs: README and field test notes`
+
+---
+
+# Lanjutan: Fase 2 (apply/revert) dan Fase 3 (compare)
+
+Ditambahkan 2026-12-09 atas permintaan user ("buat untuk semua fase hingga selesai"). Spec: bagian 5.3, 5.4, 7.
+
+**Constraints tambahan:**
+- `apply` hanya menyentuh proses yang ada di daftar profil dan **tidak pernah** menyentuh proses di daftar larangan: nama game dari `--game`, `vgc.exe`, `vgtray.exe`, `vgk*`, `riot*`, `valorant*`, `csrss.exe`, `lsass.exe`, `wininit.exe`, `winlogon.exe`, `services.exe`, `smss.exe`, `system`, `audiodg.exe`, `dwm.exe`, `stabil.exe`, `presentmon.exe`.
+- Setiap perubahan ditulis ke `state.json` (di folder exe) **sebelum** diterapkan; revert berjalan dengan urutan terbalik.
+- Tidak menutup proses dan tidak menulis registry.
+
+### Task 10: Profil, daftar larangan, jurnal state
+
+**Files:** Create `src/profile.rs`, `src/apply.rs`, `profiles/valorant.toml`
+
+**Interfaces:**
+- `pub struct Profile { pub game: String, pub demote: Vec<String>, pub power_plan: Option<String>, pub timer_resolution_ms: Option<f32>, pub reapply_interval_s: u64 }` + `pub fn load_profile(text: &str) -> Result<Profile>` (TOML; `demote` di-lowercase; `power_plan` = `"high_performance"`, `"ultimate"`, atau GUID string; `reapply_interval_s` default 2).
+- `pub fn is_protected(name: &str, game: &str) -> bool`
+- `pub enum Change { Priority { pid: u32, name: String, old_class: u32 }, EcoQos { pid: u32, name: String }, PowerPlan { old_guid: String }, TimerResolution }` (serde, tag `"kind"`).
+- `pub trait SystemControl { fn list_processes(&self) -> Vec<(u32, String)>; fn get_priority(&self, pid: u32) -> Result<u32>; fn set_priority(&mut self, pid: u32, class: u32) -> Result<()>; fn set_ecoqos(&mut self, pid: u32, on: bool) -> Result<()>; fn active_plan(&self) -> Result<String>; fn set_plan(&mut self, guid: &str) -> Result<()>; fn set_timer(&mut self, ms: Option<f32>) -> Result<()>; }`
+- `pub struct Journal { path: PathBuf, pub changes: Vec<Change> }` dengan `load_or_new(path)`, `record(&mut self, c: Change) -> Result<()>` (tulis file), `revert_all(&mut self, sys: &mut dyn SystemControl) -> Vec<String>` (urutan terbalik, lanjut walau ada error, kembalikan daftar error; proses yang sudah mati diabaikan; hapus file kalau sukses).
+- `pub fn apply_once(p: &Profile, sys: &mut dyn SystemControl, j: &mut Journal) -> Result<usize>` — menerapkan ke PID yang belum ada di jurnal; kembalikan jumlah perubahan baru. Plan & timer hanya sekali.
+- Konstanta: `BELOW_NORMAL = 0x4000`.
+
+Tests: `profile_parses_defaults`, `protected_names` (`VALORANT-Win64-Shipping.exe`, `vgc.exe`, `RiotClientServices.exe`, `audiodg.exe` → true; `discord.exe` → false), `profile_rejects_protected_in_demote` (load error berisi "dilindungi"), `apply_records_before_change` (fake sys gagal set_priority → jurnal tetap memuat Change dan error dikembalikan), `apply_skips_already_applied_pid`, `revert_reverse_order_and_restores_priority`, `revert_ignores_dead_process`, `reapply_new_pid_after_restart`.
+
+Commit: `feat: apply profile, protected list and revert journal`
+
+### Task 11: Implementasi Windows `SystemControl` + perintah `apply`/`revert`
+
+**Files:** Create `src/win/control.rs`; Modify `src/main.rs`
+
+- `GetPriorityClass`/`SetPriorityClass` dengan `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION)`; EcoQoS via `SetProcessInformation(ProcessPowerThrottling)` (on: control+state `EXECUTION_SPEED`; off: control 0 = dikelola sistem); plan via `PowerGetActiveScheme`/`PowerSetActiveScheme` (`high_performance` = `8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c`, `ultimate` = `e9a42b02-d5df-448d-aa00-03f14749eb61`); timer via `NtSetTimerResolution` (ntdll) dengan unit 100 ns.
+- CLI `stabil apply --profile <file>`: cek admin, sisa `state.json` dari sesi crash → revert dulu dan beri tahu; loop `apply_once` tiap `reapply_interval_s` sampai Ctrl+C; lalu `revert_all`. `stabil revert`: revert `state.json` yang ada.
+- Test logika murni: `plan_alias_resolves` (`resolve_plan("ultimate")` → GUID di atas; GUID mentah diteruskan; alias tak dikenal → Err).
+
+Commit: `feat: windows system control, apply and revert commands`
+
+### Task 12: `compare`
+
+**Files:** Create `src/compare.rs`; Modify `src/main.rs`, `README.md`
+
+- `pub struct Comparison { pub a: Summary, pub b: Summary, pub causes_a: Vec<(String, usize)>, pub causes_b: Vec<(String, usize)>, pub warnings: Vec<String> }`
+- `pub fn compare(a: &ReportData, b: &ReportData) -> Result<Comparison>` — Err kalau salah satu `summary` None ("data tidak cukup"). Peringatan: durasi berbeda > 25%; proses berbeda; status AC (mayoritas sampel) berbeda.
+- `pub fn render_compare(c: &Comparison) -> String`: tabel avg / 1% low / 0.1% low / stutter/menit dengan kolom A, B, selisih (%).
+- CLI `stabil compare <sesiA> <sesiB>`.
+- `ReportData` ditambah `ac_majority: Option<bool>` (dari telemetri).
+- Tests: `compare_deltas`, `compare_warns_duration`, `compare_warns_ac`, `compare_insufficient_errors`.
+
+Commit: `feat: compare command`
