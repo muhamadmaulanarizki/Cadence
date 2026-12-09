@@ -94,3 +94,81 @@ pub fn memory_mb() -> (u64, u64) {
     }
     ((m.ullTotalPhys - m.ullAvailPhys) / 1_048_576, m.ullTotalPhys / 1_048_576)
 }
+
+/// Enumerate installed Windows power plans as `(guid_lowercase, friendly_name, is_active)`.
+pub fn list_power_plans() -> Vec<(String, String, bool)> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(out) = std::process::Command::new("powercfg")
+        .arg("/list")
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut plans = Vec::new();
+    for line in text.lines() {
+        // Format: Power Scheme GUID: xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx  (Name) *
+        if let Some(rest) = line.split("GUID:").nth(1) {
+            let trimmed = rest.trim();
+            let mut parts = trimmed.splitn(2, char::is_whitespace);
+            let Some(guid) = parts.next() else { continue };
+            let rest2 = parts.next().unwrap_or("").trim();
+            let active = rest2.ends_with('*');
+            let name = rest2
+                .trim_end_matches('*')
+                .trim()
+                .trim_start_matches('(')
+                .trim_end_matches(')')
+                .trim()
+                .to_string();
+            if guid.len() == 36 {
+                plans.push((guid.to_ascii_lowercase(), if name.is_empty() { guid.to_string() } else { name }, active));
+            }
+        }
+    }
+    plans
+}
+
+/// Relaunch current executable with UAC elevation (`runas`). Returns true if ShellExecuteW succeeded.
+pub fn relaunch_as_admin() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+    let file: Vec<u16> = format!("{}\0", exe.display()).encode_utf16().collect();
+    let res = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    (res.0 as isize) > 32
+}
+
+/// Open a local file (e.g. `report.html`) or URL in the default browser/shell.
+pub fn open_path_or_url(target: &str) {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verb: Vec<u16> = "open\0".encode_utf16().collect();
+    let file: Vec<u16> = format!("{target}\0").encode_utf16().collect();
+    unsafe {
+        let _ = ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}

@@ -1,0 +1,218 @@
+use anyhow::Result;
+use stabil::{apply, profile, record, session, win};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone)]
+pub enum ApplyEvent {
+    Started { game: String },
+    Updated { demoted_count: usize, total_changes: usize, demoted_names: Vec<String> },
+    Warning(String),
+    Stopped { revert_errors: Vec<String> },
+    Error(String),
+}
+
+pub struct ApplyWorker {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+    rx: mpsc::Receiver<ApplyEvent>,
+}
+
+impl ApplyWorker {
+    pub fn start(prof: profile::Profile, state_path: PathBuf) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let (tx, rx) = mpsc::channel();
+
+        let handle = std::thread::spawn(move || {
+            let mut ctl = win::control::WinControl::new();
+            let mut journal = match apply::Journal::load_or_new(&state_path) {
+                Ok(j) => j,
+                Err(e) => {
+                    let _ = tx.send(ApplyEvent::Error(format!("Failed to load journal: {e:#}")));
+                    return;
+                }
+            };
+
+            if !journal.changes.is_empty() {
+                let errs = journal.revert_all(&mut ctl);
+                if !errs.is_empty() {
+                    let _ = tx.send(ApplyEvent::Warning(format!(
+                        "{} leftover changes could not be reverted.",
+                        errs.len()
+                    )));
+                }
+            }
+
+            let _ = tx.send(ApplyEvent::Started {
+                game: prof.game.clone(),
+            });
+
+            while !stop_bg.load(Ordering::SeqCst) {
+                match apply::apply_once(&prof, &mut ctl, &mut journal) {
+                    Ok(_) => {
+                        let mut names: Vec<String> = journal
+                            .changes
+                            .iter()
+                            .filter_map(|c| match c {
+                                apply::Change::Priority { name, .. } => Some(name.clone()),
+                                _ => None,
+                            })
+                            .collect();
+                        names.sort();
+                        names.dedup();
+                        let demoted_count = journal
+                            .changes
+                            .iter()
+                            .filter(|c| matches!(c, apply::Change::Priority { .. }))
+                            .count();
+                        let _ = tx.send(ApplyEvent::Updated {
+                            demoted_count,
+                            total_changes: journal.changes.len(),
+                            demoted_names: names,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(ApplyEvent::Warning(format!("{e:#}")));
+                    }
+                }
+
+                for _ in 0..(prof.reapply_interval_s * 10) {
+                    if stop_bg.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+
+            let errs = journal.revert_all(&mut ctl);
+            let _ = tx.send(ApplyEvent::Stopped { revert_errors: errs });
+        });
+
+        Self {
+            stop,
+            handle: Some(handle),
+            rx,
+        }
+    }
+
+    pub fn poll(&self) -> Vec<ApplyEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = self.rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    pub fn stop_and_wait(&mut self) -> Vec<ApplyEvent> {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+        self.poll()
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.handle.as_ref().map(|h| h.is_finished()).unwrap_or(true)
+    }
+}
+
+pub fn revert_leftovers(state_path: &PathBuf) -> Result<(usize, Vec<String>)> {
+    let mut ctl = win::control::WinControl::new();
+    let mut journal = apply::Journal::load_or_new(state_path)?;
+    let count = journal.changes.len();
+    if count == 0 {
+        return Ok((0, Vec::new()));
+    }
+    let errs = journal.revert_all(&mut ctl);
+    Ok((count, errs))
+}
+
+#[derive(Debug, Clone)]
+pub enum RecordEvent {
+    Finished { session_dir: PathBuf, reason: String },
+    Error(String),
+}
+
+pub struct RecordWorker {
+    stop: Arc<AtomicBool>,
+    started_at: Instant,
+    handle: Option<JoinHandle<()>>,
+    rx: mpsc::Receiver<RecordEvent>,
+}
+
+impl RecordWorker {
+    pub fn start(
+        process: String,
+        target_fps: Option<u32>,
+        sessions_root: PathBuf,
+        presentmon_exe: PathBuf,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let (tx, rx) = mpsc::channel();
+
+        let handle = std::thread::spawn(move || {
+            let res: Result<(PathBuf, String)> = (|| {
+                let dir = session::SessionDir::new_timestamped(&sessions_root)?;
+                let mut sampler = win::sampler::WinSampler::new()?;
+                let clock = win::sampler::QpcClock::new();
+                let reason = record::run_record(
+                    &process,
+                    target_fps,
+                    &dir,
+                    &mut win::presentmon::PresentMon::new(presentmon_exe),
+                    &mut sampler,
+                    &clock,
+                    &mut win::presentmon::SysProbe::new(),
+                    &stop_bg,
+                    Duration::from_millis(250),
+                )?;
+                Ok((dir.root, reason.as_str().to_string()))
+            })();
+
+            match res {
+                Ok((session_dir, reason)) => {
+                    let _ = tx.send(RecordEvent::Finished { session_dir, reason });
+                }
+                Err(e) => {
+                    let _ = tx.send(RecordEvent::Error(format!("{e:#}")));
+                }
+            }
+        });
+
+        Self {
+            stop,
+            started_at: Instant::now(),
+            handle: Some(handle),
+            rx,
+        }
+    }
+
+    pub fn elapsed_secs(&self) -> u64 {
+        self.started_at.elapsed().as_secs()
+    }
+
+    pub fn poll(&self) -> Vec<RecordEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = self.rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    pub fn stop_and_wait(&mut self) -> Vec<RecordEvent> {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+        self.poll()
+    }
+}

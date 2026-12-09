@@ -28,7 +28,7 @@ struct Raw {
 pub const PROTECTED: &[&str] = &[
     "vgc.exe", "vgtray.exe", "vgk*", "riot*", "valorant*",
     "csrss.exe", "lsass.exe", "wininit.exe", "winlogon.exe", "services.exe", "smss.exe", "system",
-    "audiodg.exe", "dwm.exe", "stabil.exe", "presentmon.exe",
+    "audiodg.exe", "dwm.exe", "stabil.exe", "stabil-gui.exe", "cadence.exe", "presentmon.exe",
 ];
 
 pub fn is_protected(name: &str, game: &str) -> bool {

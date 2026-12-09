@@ -1,23 +1,6 @@
 //! stabil: rekam, diagnosa, dan stabilkan frame-time game di Windows.
 
-#[cfg_attr(not(any(windows, feature = "wincheck")), allow(dead_code))]
-mod apply;
-mod causes;
-mod compare;
-mod model;
-mod presentmon_csv;
-#[cfg_attr(not(any(windows, feature = "wincheck")), allow(dead_code))]
-mod profile;
-#[cfg_attr(not(any(windows, feature = "wincheck")), allow(dead_code))]
-mod record;
-mod report;
-#[cfg_attr(not(any(windows, feature = "wincheck")), allow(dead_code))]
-mod session;
-mod stats;
-mod stutter;
-mod telemetry_io;
-#[cfg_attr(not(any(windows, feature = "wincheck")), allow(dead_code))]
-mod win;
+use stabil::{apply, compare, profile, record, report, session, win};
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};

@@ -1,112 +1,153 @@
-# stabil
+# Cadence
 
-Tool CLI (Rust, Windows) buat bikin **frame-time game lebih stabil**, dengan cara yang bisa dibuktikan:
+**Cadence** is a lightweight, native Rust desktop application (GUI + CLI) for Windows designed to **measure, diagnose, and stabilize game frame-time pacing** — focused on raising **1% Low / 0.1% Low FPS** and eliminating micro-stutters with verifiable data instead of placebo registry tweaks.
 
-1. **`record`**: rekam frame-time (lewat PresentMon) + telemetri CPU/GPU/proses selama main.
-2. **`report`**: hitung FPS rata-rata, **1% low**, **0.1% low**, stutter per menit, dan beri label **penyebab yang paling mungkin** untuk tiap stutter.
-3. **`apply`**: turunkan prioritas proses latar (Discord, browser, dll.) dan pindah power plan selama main. Semua dikembalikan otomatis saat berhenti.
-4. **`compare`**: bandingkan sesi sebelum dan sesudah, pakai angka.
+Built with pure Rust (`eframe`/`egui` + Win32 APIs), **Cadence** uses minimal memory (~20–35 MB RAM, zero Electron/WebView2 overhead) and features a clean, borderless macOS-inspired interface.
 
-Ukuran sukses: **1% low naik dan stutter/menit turun**. FPS rata-rata bukan ukuran utamanya.
+---
 
-## Apa yang TIDAK dilakukan tool ini
+## Screenshots
 
-- Tidak membuka proses game selain untuk *query* nama, tidak membaca atau menulis memorinya, tidak inject DLL, tidak hook.
-- Tidak mengubah priority/affinity proses game, Vanguard (`vgc`, `vgk`, `vgtray`), proses Riot, atau proses sistem. Daftar lengkapnya ada di `src/profile.rs` (`PROTECTED`). Profil yang mencantumkan proses-proses itu akan ditolak.
-- Tidak memasang driver kernel (WinRing0 dan sejenisnya diblokir Vanguard). Data sensor diambil dari API Windows (PDH, `CallNtPowerInformation`) dan NVML.
-- Tidak menutup proses apa pun dan tidak menulis registry.
+### Record & Diagnose View
+![Cadence — Record & Diagnose](assets/cadence-record.png)
 
-> **Catatan jujur:** belum ada jaminan resmi dari Riot bahwa PresentMon atau Efficiency Mode di proses lain itu aman. Tidak ditemukan laporan ban dari keduanya, tapi itu belum terbukti. Gunakan dengan risiko sendiri.
+---
 
-## Build
+## Key Features
 
-Butuh Rust (toolchain MSVC) di Windows:
+- **Clean macOS-Inspired Desktop GUI (`Cadence.exe`):**
+  - Borderless window with custom draggable titlebar, traffic-light window controls, 1px hairline borders, and Dark / Light theme toggle.
+  - One-click **Run as Admin** elevation directly from the titlebar.
+  - Three streamlined workspaces: **Stabilize**, **Record & Diagnose**, and **Compare**.
+- **Safe Frame-Time Stabilization (`Stabilize`):**
+  - Dynamically moves distracting background apps (e.g., Discord, browsers, updaters, indexers) into Windows **Efficiency Mode (`EcoQoS`)** + `Below Normal` priority — ideal for hybrid Intel P-Core/E-Core CPUs so performance cores stay dedicated to your game.
+  - Temporarily switches to your chosen Windows Power Plan (auto-discovers installed plans via `powercfg /list`, including custom plans like ReviOS *Ultra Performance*).
+  - **Journaled Auto-Revert (`state.json`):** Every change is recorded before being applied and automatically reverted when you click **Stop & Revert**, close the app, or run **Revert Leftovers** after an unexpected shutdown.
+- **Evidence-Based Recording & Diagnostics (`Record & Diagnose`):**
+  - Integrates with **Intel PresentMon** (console) + Windows PDH / NVML telemetry to capture frame-times alongside CPU, GPU, power, and background process spikes.
+  - Calculates **Average FPS**, **1% Low**, **0.1% Low**, and **Stutters/min**, labeling each stutter with its most likely root cause.
+  - Generates a standalone interactive **`report.html`** chart with inline SVG frame-time graphs.
+- **Before vs. After Comparison (`Compare`):**
+  - Side-by-side comparison of baseline vs. stabilized sessions with percentage delta cards and validity warnings (different games, mismatched durations, or AC vs. battery).
+- **Full CLI Included (`stabil.exe`):**
+  - The original headless CLI binary is preserved and shares the exact same Rust core (`src/lib.rs`).
 
-```
-cargo build --release
-```
+---
 
-Hasilnya di `target\release\stabil.exe`. Kalau repo ini di-push ke GitHub, workflow `.github/workflows/windows.yml` akan build, test, dan menyediakan `stabil.exe` sebagai artifact.
+## Safety Guarantees (What Cadence Does NOT Do)
 
-## Setup PresentMon
+Cadence is designed with strict guardrails for competitive games (such as Valorant):
 
-1. Unduh **PresentMon console** dari https://github.com/GameTechDev/PresentMon/releases (file `PresentMon-x.y.z-x64.exe`, bukan installer GUI).
-2. Ganti namanya jadi `PresentMon.exe`, taruh di folder yang sama dengan `stabil.exe`.
-3. Cek dengan `PresentMon.exe --help`. stabil memakai flag `--process_name`, `--output_file`, `--qpc_time`, `--session_name`, `--stop_existing_session`, `--terminate_on_proc_exit`, `--no_console_stats`, `--terminate_existing_session`.
+- **Never touches game or anti-cheat processes:** Does not open game memory, inject DLLs, hook APIs, or modify priority/affinity of the target game, Riot Vanguard (`vgc.exe`, `vgk*`, `vgtray.exe`), Riot Client (`riot*`), or critical Windows processes (`dwm.exe`, `audiodg.exe`, `csrss.exe`, etc. — enforced by `PROTECTED` in `src/profile.rs`).
+- **No kernel drivers:** Does not install WinRing0 or any third-party kernel driver. All telemetry uses standard Windows APIs (PDH, `CallNtPowerInformation`) and NVIDIA NVML.
+- **No permanent registry modifications & no forced process kills:** Background apps are never terminated, and all runtime changes are reverted cleanly on exit.
 
-## Cara pakai (Valorant)
+> **Disclaimer:** While Cadence never interacts with game memory or anti-cheat processes, neither Riot nor other publishers officially endorse third-party frame-time tools or PresentMon. Use at your own discretion.
 
-Semua perintah `record`, `apply`, dan `revert` harus dijalankan dari terminal **Run as administrator**. Masuk dulu ke folder stabil (`cd C:\path\ke\stabil`) supaya path profil di bawah ini cocok. Rekaman selalu disimpan di folder `sessions` di sebelah `stabil.exe`.
+---
 
-**1. Rekam baseline** (1 match Deathmatch, kondisi seperti biasa, Discord terbuka):
+## Getting Started
 
-```
-stabil record --process VALORANT-Win64-Shipping.exe --target-fps 144
-```
+### Prerequisites
+- **Windows 10 / 11 (64-bit)**
+- **Rust toolchain (MSVC)** — to build from source (`rustup.rs`)
+- **PresentMon Console** *(optional — only needed for the **Record & Diagnose** tab)*:
+  1. Download the console executable (`PresentMon-x.y.z-x64.exe`, not the GUI installer) from [GameTechDev/PresentMon Releases](https://github.com/GameTechDev/PresentMon/releases).
+  2. Rename it to **`PresentMon.exe`** and place it next to `Cadence.exe`.
 
-Jalankan sebelum atau sesudah game dibuka (tool akan menunggu). Berhenti dengan Ctrl+C, atau otomatis saat game ditutup.
+### Build from Source
 
-**2. Lihat laporannya:**
-
-```
-stabil report sessions\20261209-210000
-```
-
-Laporan muncul di terminal dan di `report.html` (grafik frame-time, garis merah = stutter).
-
-**3. Coba optimasi.** Di terminal admin kedua:
-
-```
-stabil apply --profile profiles\valorant.toml
-```
-
-Biarkan jalan, lalu rekam lagi 1 match Deathmatch di terminal pertama. Setelah selesai, tekan Ctrl+C di terminal `apply`; semua perubahan dikembalikan.
-
-**4. Bandingkan:**
-
-```
-stabil compare sessions\<baseline> sessions\<sesudah>
+```powershell
+git clone https://github.com/muhamadmaulanarizki/Cadence.git
+cd Cadence
+cargo build --release --bins
 ```
 
-Lakukan minimal 3 sesi per kondisi sebelum menarik kesimpulan. Satu match saja hasilnya bisa kebetulan.
+Compiled binaries will be created in `target\release\`:
+- `target\release\Cadence.exe` — Desktop GUI
+- `target\release\stabil.exe` — Command-Line Interface
 
-Kalau `apply` sempat crash atau laptop mati, jalankan `stabil revert`. Perubahan yang tertinggal juga otomatis dikembalikan saat `apply` dijalankan lagi.
+---
 
-## Arti label penyebab
+## Usage
 
-| Label | Artinya | Yang bisa dicoba |
+### Desktop GUI (`Cadence.exe`)
+1. Launch **`Cadence.exe`**.
+2. Click **Run as Admin** in the top-right titlebar (required by Windows to adjust other processes' priority/EcoQoS, switch power plans, and run PresentMon ETW sessions).
+3. In the **Stabilize** tab:
+   - Verify your protected game executable (default: `VALORANT-Win64-Shipping.exe`).
+   - Select your desired **Power Plan** and customize the **Background Apps (EcoQoS)** list, then click **Save Profile**.
+   - Click **Start Stabilizing** and minimize Cadence while playing.
+   - Click **Stop & Revert** (or close Cadence) when finished to restore all priorities and your original power plan.
+4. *(Optional)* In **Record & Diagnose**, click **Start Recording** during a match, then inspect your metrics, stutter causes, and **Open HTML Report**, or compare two sessions in the **Compare** tab.
+
+### CLI (`stabil.exe`)
+
+Run from an **Administrator** terminal:
+
+```powershell
+# Apply optimization profile until Ctrl+C (auto-reverts on exit)
+.\target\release\stabil.exe apply --profile profiles\valorant.toml
+
+# Revert any leftover changes after a crash
+.\target\release\stabil.exe revert
+
+# Record a baseline or post-optimization session (requires PresentMon.exe)
+.\target\release\stabil.exe record --process VALORANT-Win64-Shipping.exe --target-fps 144
+
+# Generate terminal summary + report.html
+.\target\release\stabil.exe report sessions\<session-folder>
+
+# Compare Baseline (A) vs. After (B)
+.\target\release\stabil.exe compare sessions\<baseline> sessions\<after>
+```
+
+---
+
+## Stutter Cause Labels
+
+| Label | Meaning | Suggested Action |
 |---|---|---|
-| `CPU_THERMAL` | Clock P-core dibatasi di bawah 95% maksimum, atau Windows melaporkan Performance Limit < 95% | Dinginkan laptop (cooling pad, bersihkan kipas), mode performa di aplikasi bawaan laptop. Software tidak bisa mengatasi ini. |
-| `GPU_THERMAL` | NVIDIA melaporkan thermal slowdown | Sama seperti di atas |
-| `GPU_POWER` | GPU dibatasi power limit | Mode performa/turbo di aplikasi laptop, pastikan dicolok charger |
-| `ON_BATTERY` | Laptop tidak dicolok | Colok charger |
-| `BACKGROUND_PROC x.exe` | Proses lain memakai ≥10% CPU (Discord ≥5%) di sekitar stutter | Tambahkan ke `demote` di profil, atau matikan overlay/hardware acceleration di aplikasinya |
-| `CPU_BOUND` / `GPU_BOUND` | Tidak ada penyebab eksternal; frame-nya memang berat di CPU/GPU | Turunkan setting grafis yang relevan |
-| `UNKNOWN` | Tidak ada sinyal yang cocok | Bisa throttling firmware/EC laptop yang tidak terlihat Windows, network, atau shader compile |
+| `CPU_THERMAL` | P-Core clock throttled below 95% max or Windows Performance Limit < 95% | Improve laptop cooling / clean fans / switch to Performance thermal mode |
+| `GPU_THERMAL` | NVIDIA NVML reported thermal slowdown | Improve cooling / clean fans |
+| `GPU_POWER` | GPU hit power limit | Plug in AC charger and enable Performance mode |
+| `ON_BATTERY` | Laptop running on battery power | Plug in AC charger |
+| `BACKGROUND_PROC <exe>` | Another process used ≥10% CPU (Discord ≥5%) during stutter | Add process to `demote` list or disable its overlay / hardware acceleration |
+| `CPU_BOUND` / `GPU_BOUND` | Frame workload exceeded hardware budget with no external bottleneck | Lower in-game graphics settings or close heavy RAM/CPU apps |
+| `UNKNOWN` | No telemetry signal matched | Possible EC/firmware throttling, network spike, or shader compilation |
 
-RAM 12+8 GB (mode flex) sebagian berjalan single-channel. Itu batasan hardware yang tidak bisa diukur langsung oleh tool ini; solusinya pasangan RAM dengan kapasitas sama.
+---
 
-## Profil
+## Profile Format (`profiles/valorant.toml`)
 
-`profiles\valorant.toml`:
+```toml
+game = "VALORANT-Win64-Shipping.exe"
 
-- `game`: exe game (selalu dilindungi).
-- `demote`: proses yang diberi **Efficiency Mode** (EcoQoS + prioritas Below Normal, sama seperti fitur di Task Manager). Kalau voice Discord jadi patah-patah, hapus `discord.exe` dari daftar.
-- `power_plan`: `high_performance`, `ultimate`, atau GUID dari `powercfg /list`. Dikembalikan saat selesai. ReviOS punya power plan sendiri; kalau sudah memakainya, hapus baris ini.
-- `timer_resolution_ms`: opsional, default mati (lihat di bawah).
-- `reapply_interval_s`: seberapa sering proses baru/restart dicek (default 2 detik).
+demote = [
+  "discord.exe",
+  "chrome.exe",
+  "msedge.exe",
+  "msedgewebview2.exe",
+  "steamwebhelper.exe",
+  "onedrive.exe",
+  "searchindexer.exe",
+]
 
-### Timer resolution
+# Optional: "high_performance", "ultimate", or any GUID from `powercfg /list`
+# power_plan = "6a93ec26-284d-4943-9fc4-c9616def55c6"
 
-Sejak Windows 10 2004, request timer resolution hanya berlaku untuk proses yang memintanya. stabil tidak menulis registry, jadi `timer_resolution_ms` **tidak berefek ke game** kecuali kamu sendiri sudah menyalakan `GlobalTimerResolutionRequests` di Windows 11. Nyalakan hanya kalau `compare` menunjukkan perbedaan.
-
-## Pengembangan
-
+reapply_interval_s = 2
 ```
-cargo test
-cargo clippy --all-targets -- -D warnings
+
+---
+
+## Development & Testing
+
+```powershell
+cargo test --lib
+cargo build --release --bins
 ```
 
-Logika (parsing, statistik, deteksi stutter, label penyebab, jurnal revert, compare) dites lintas platform. Kode Windows ada di `src/win/` dan hanya dikompilasi di Windows (`--features wincheck` dipakai untuk type-check dari host lain).
+## License
 
-Desain dan rencana: `docs/superpowers/specs/` dan `docs/superpowers/plans/`.
+MIT

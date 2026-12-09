@@ -4,6 +4,15 @@ version = "0.1.0"
 edition = "2021"
 description = "Stabilisasi frame-time game di Windows: rekam, diagnosa, terapkan, bandingkan"
 license = "MIT"
+default-run = "stabil"
+
+[[bin]]
+name = "stabil"
+path = "src/main.rs"
+
+[[bin]]
+name = "Cadence"
+path = "src/bin/stabil_gui.rs"
 
 [features]
 # Type-check kode Windows di host non-Windows: `cargo check --features wincheck`. Tidak untuk dijalankan.
@@ -20,6 +29,7 @@ ctrlc = "3"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 sysinfo = "0.32"
 nvml-wrapper = "0.10"
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
 windows = { version = "0.58", features = [
   "Win32_Foundation",
   "Win32_Security",
@@ -30,6 +40,8 @@ windows = { version = "0.58", features = [
   "Win32_System_Threading",
   "Win32_System_Kernel",
   "Win32_System_Registry",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]
