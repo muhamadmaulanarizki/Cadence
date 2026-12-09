@@ -1,0 +1,40 @@
+[package]
+name = "stabil"
+version = "0.1.0"
+edition = "2021"
+description = "Stabilisasi frame-time game di Windows: rekam, diagnosa, terapkan, bandingkan"
+license = "MIT"
+
+[features]
+# Type-check kode Windows di host non-Windows: `cargo check --features wincheck`. Tidak untuk dijalankan.
+wincheck = []
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+csv = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+ctrlc = "3"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+sysinfo = "0.32"
+nvml-wrapper = "0.10"
+windows = { version = "0.58", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_Performance",
+  "Win32_System_Power",
+  "Win32_System_SystemInformation",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+  "Win32_System_Kernel",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
