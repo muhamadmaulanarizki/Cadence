@@ -19,6 +19,8 @@ pub struct ReportData {
     /// (detik sejak frame pertama, frame ms), sudah di-downsample.
     pub frame_series: Vec<(f64, f64)>,
     pub t0: f64,
+    /// Status AC mayoritas sampel telemetri (None kalau tidak diketahui).
+    pub ac_majority: Option<bool>,
 }
 
 pub fn build(dir: &SessionDir) -> Result<ReportData> {
@@ -58,7 +60,18 @@ pub fn build(dir: &SessionDir) -> Result<ReportData> {
         meta,
         frame_series: downsample_max(&series, MAX_SERIES_POINTS),
         t0,
+        ac_majority: ac_majority(&telem),
     })
+}
+
+fn ac_majority(telem: &[crate::model::TelemetrySample]) -> Option<bool> {
+    let on = telem.iter().filter(|s| s.ac_online == Some(true)).count();
+    let off = telem.iter().filter(|s| s.ac_online == Some(false)).count();
+    match on.cmp(&off) {
+        std::cmp::Ordering::Greater => Some(true),
+        std::cmp::Ordering::Less => Some(false),
+        std::cmp::Ordering::Equal => None,
+    }
 }
 
 fn mmss(secs: f64) -> String {
@@ -201,6 +214,7 @@ mod tests {
         let r = build(&s).unwrap();
         assert_eq!(r.events.len(), 1);
         assert_eq!(r.cause_counts, vec![("CPU_THERMAL".to_string(), 1)]);
+        assert_eq!(r.ac_majority, Some(true));
         let text = render_text(&r);
         for needle in ["1% low", "0.1% low", "Stutter/menit", "CPU_THERMAL", "00:05"] {
             assert!(text.contains(needle), "teks tidak memuat {needle:?}:\n{text}");

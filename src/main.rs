@@ -3,6 +3,7 @@
 #[cfg_attr(not(any(windows, feature = "wincheck")), allow(dead_code))]
 mod apply;
 mod causes;
+mod compare;
 mod model;
 mod presentmon_csv;
 #[cfg_attr(not(any(windows, feature = "wincheck")), allow(dead_code))]
@@ -23,7 +24,7 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "stabil", version, about = "Rekam, diagnosa, dan stabilkan frame-time game (aman untuk anti-cheat: tidak menyentuh proses game)")]
+#[command(name = "stabil", version, about = "Rekam, diagnosa, dan stabilkan frame-time game (tidak membaca, menulis, atau mengubah proses game)")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -54,6 +55,13 @@ enum Cmd {
     },
     /// Kembalikan perubahan yang tertinggal (kalau apply sempat crash)
     Revert,
+    /// Bandingkan dua sesi (mis. sebelum vs sesudah apply)
+    Compare {
+        /// Sesi A (sebelum)
+        a: PathBuf,
+        /// Sesi B (sesudah)
+        b: PathBuf,
+    },
     /// Buat laporan dari folder sesi (teks di terminal + report.html)
     Report {
         /// Folder sesi, contoh: sessions\20261209-210000
@@ -66,6 +74,13 @@ fn run() -> Result<i32> {
         Cmd::Record { process, target_fps, out, presentmon } => record_cmd(&process, target_fps, &out, presentmon),
         Cmd::Apply { profile } => apply_cmd(Some(&profile)),
         Cmd::Revert => apply_cmd(None),
+        Cmd::Compare { a, b } => {
+            let ra = report::build(&session::SessionDir::open(&a)?)?;
+            let rb = report::build(&session::SessionDir::open(&b)?)?;
+            println!("A = {}\nB = {}\n", a.display(), b.display());
+            print!("{}", compare::render_compare(&compare::compare(&ra, &rb)?));
+            Ok(0)
+        }
         Cmd::Report { session } => {
             let dir = session::SessionDir::open(&session)?;
             let data = report::build(&dir)?;
