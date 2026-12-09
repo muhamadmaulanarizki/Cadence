@@ -3,6 +3,7 @@
 //! Frame dianggap stutter kalau:
 //! - frame time > 2× median frame time dalam 2 detik sebelumnya (butuh ≥30 frame di jendela), ATAU
 //! - FPS sesaat (1000/frame_ms) di bawah `target_fps`.
+//!
 //! Frame stutter yang berjarak ≤ 0.25 detik digabung menjadi satu event.
 
 use crate::model::{Frame, StutterEvent};

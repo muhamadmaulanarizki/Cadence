@@ -71,10 +71,6 @@ impl WinSampler {
         })
     }
 
-    pub fn clock(&self) -> &QpcClock {
-        &self.clock
-    }
-
     fn power_plan(&mut self) -> String {
         let g = system::active_plan_guid();
         if g != self.plan_cache.0 {

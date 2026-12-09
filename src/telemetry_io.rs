@@ -25,14 +25,8 @@ impl TelemetryWriter {
 
 pub fn read_telemetry(path: &Path) -> Result<Vec<TelemetrySample>> {
     let mut r = csv::Reader::from_path(path).with_context(|| format!("gagal membuka {}", path.display()))?;
-    let mut out = Vec::new();
-    for rec in r.deserialize() {
-        // Baris terakhir bisa terpotong kalau proses dimatikan paksa; lewati saja.
-        if let Ok(s) = rec {
-            out.push(s);
-        }
-    }
-    Ok(out)
+    // Baris terakhir bisa terpotong kalau proses dimatikan paksa; lewati baris yang rusak.
+    Ok(r.deserialize().flatten().collect())
 }
 
 #[cfg(test)]
