@@ -1,9 +1,11 @@
 //! stabil: rekam, diagnosa, dan stabilkan frame-time game di Windows.
 
+#[cfg_attr(not(any(windows, feature = "wincheck")), allow(dead_code))]
 mod apply;
 mod causes;
 mod model;
 mod presentmon_csv;
+#[cfg_attr(not(any(windows, feature = "wincheck")), allow(dead_code))]
 mod profile;
 #[cfg_attr(not(any(windows, feature = "wincheck")), allow(dead_code))]
 mod record;
@@ -44,6 +46,14 @@ enum Cmd {
         #[arg(long)]
         presentmon: Option<PathBuf>,
     },
+    /// Terapkan profil optimasi sampai Ctrl+C, lalu kembalikan semuanya (butuh Administrator)
+    Apply {
+        /// File profil TOML, contoh: profiles\valorant.toml
+        #[arg(long)]
+        profile: PathBuf,
+    },
+    /// Kembalikan perubahan yang tertinggal (kalau apply sempat crash)
+    Revert,
     /// Buat laporan dari folder sesi (teks di terminal + report.html)
     Report {
         /// Folder sesi, contoh: sessions\20261209-210000
@@ -54,6 +64,8 @@ enum Cmd {
 fn run() -> Result<i32> {
     match Cli::parse().cmd {
         Cmd::Record { process, target_fps, out, presentmon } => record_cmd(&process, target_fps, &out, presentmon),
+        Cmd::Apply { profile } => apply_cmd(Some(&profile)),
+        Cmd::Revert => apply_cmd(None),
         Cmd::Report { session } => {
             let dir = session::SessionDir::open(&session)?;
             let data = report::build(&dir)?;
@@ -105,6 +117,77 @@ fn record_cmd(process: &str, target_fps: Option<u32>, out: &std::path::Path, pre
     println!("\nRekaman selesai ({}). Folder sesi: {}", reason.as_str(), dir.root.display());
     println!("Lanjut: stabil report \"{}\"", dir.root.display());
     Ok(0)
+}
+
+#[cfg(any(windows, feature = "wincheck"))]
+fn state_path() -> Result<PathBuf> {
+    Ok(std::env::current_exe()?.with_file_name("state.json"))
+}
+
+#[cfg(any(windows, feature = "wincheck"))]
+fn print_revert(errors: &[String], what: &str) {
+    if errors.is_empty() {
+        println!("{what}: semua perubahan sudah dikembalikan.");
+    } else {
+        eprintln!("{what}: {} perubahan gagal dikembalikan (jalankan `stabil revert` untuk mencoba lagi):", errors.len());
+        for e in errors {
+            eprintln!("  - {e}");
+        }
+    }
+}
+
+/// `profile` None = hanya revert.
+#[cfg(any(windows, feature = "wincheck"))]
+fn apply_cmd(profile_path: Option<&std::path::Path>) -> Result<i32> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    if !win::system::is_elevated() {
+        eprintln!("stabil apply/revert butuh hak Administrator (untuk mengubah prioritas proses lain dan power plan).");
+        return Ok(2);
+    }
+    let mut ctl = win::control::WinControl::new();
+    let mut journal = apply::Journal::load_or_new(&state_path()?)?;
+    if !journal.changes.is_empty() {
+        println!("Ditemukan {} perubahan dari sesi sebelumnya yang belum dikembalikan. Mengembalikan dulu...", journal.changes.len());
+        let errs = journal.revert_all(&mut ctl);
+        print_revert(&errs, "Revert sesi lama");
+        if !errs.is_empty() {
+            return Ok(1);
+        }
+    } else if profile_path.is_none() {
+        println!("Tidak ada perubahan yang perlu dikembalikan.");
+    }
+    let Some(path) = profile_path else { return Ok(0) };
+
+    let prof = profile::load_profile(&std::fs::read_to_string(path)?)?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let s2 = stop.clone();
+    ctrlc::set_handler(move || s2.store(true, Ordering::SeqCst))?;
+
+    println!("Profil aktif untuk {}. Proses game/anti-cheat tidak disentuh. Tekan Ctrl+C untuk berhenti dan mengembalikan semua.", prof.game);
+    while !stop.load(Ordering::SeqCst) {
+        match apply::apply_once(&prof, &mut ctl, &mut journal) {
+            Ok(0) => {}
+            Ok(n) => println!("{n} perubahan baru diterapkan (total tercatat: {}).", journal.changes.len()),
+            Err(e) => eprintln!("Peringatan: {e:#}"),
+        }
+        for _ in 0..prof.reapply_interval_s * 10 {
+            if stop.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    let errs = journal.revert_all(&mut ctl);
+    print_revert(&errs, "Selesai");
+    Ok(if errs.is_empty() { 0 } else { 1 })
+}
+
+#[cfg(not(any(windows, feature = "wincheck")))]
+fn apply_cmd(_: Option<&std::path::Path>) -> Result<i32> {
+    eprintln!("stabil apply/revert hanya berjalan di Windows.");
+    Ok(2)
 }
 
 #[cfg(not(any(windows, feature = "wincheck")))]
