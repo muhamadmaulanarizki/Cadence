@@ -1,0 +1,13 @@
+Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,FrameType,CPUStartQPC,MsCPUBusy,MsCPUWait,MsGPULatency,MsGPUTime,MsGPUBusy,MsGPUWait,DisplayLatency,DisplayedTime,MsBetweenPresents,MsInPresentAPI
+VALORANT-Win64-Shipping.exe,4242,0x000001A2B3C4D500,DXGI,0,512,1,Hardware: Independent Flip,Application,1000000000,3.10,1.90,0.50,4.20,4.00,0.80,9.10,5.00,5.000,0.20
+VALORANT-Win64-Shipping.exe,4242,0x000001A2B3C4D500,DXGI,0,512,1,Hardware: Independent Flip,Application,1000050000,3.00,2.00,0.50,4.10,3.90,0.90,9.00,5.00,5.000,0.20
+VALORANT-Win64-Shipping.exe,4242,0x000001A2B3C4D500,DXGI,0,512,1,Hardware: Independent Flip,Application,1000100000,3.20,1.80,0.50,4.30,4.10,0.70,9.20,5.00,5.000,0.20
+RiotClientServices.exe,7777,0x0000000000ABC000,DXGI,1,0,0,Composed: Flip,Application,1000120000,1.00,15.00,0.50,1.00,1.00,15.00,20.00,16.60,16.600,0.10
+VALORANT-Win64-Shipping.exe,4242,0x000001A2B3C4D500,DXGI,0,512,1,Hardware: Independent Flip,Application,1000150000,3.10,1.90,0.50,4.20,4.00,0.80,9.10,5.00,5.000,0.20
+VALORANT-Win64-Shipping.exe,4242,0x000001A2B3C4D500,DXGI,0,512,1,Hardware: Independent Flip,Application,1000200000,NA,NA,NA,NA,NA,NA,NA,NA,NA,0.20
+VALORANT-Win64-Shipping.exe,4242,0x000001A2B3C4D500,DXGI,0,512,1,Hardware: Independent Flip,Application,1000250000,9.80,0.20,0.50,4.20,4.00,6.00,15.10,10.00,10.000,0.20
+VALORANT-Win64-Shipping.exe,4242,0x000001A2B3C4D600,DXGI,0,512,1,Composed: Flip,Application,1000260000,1.00,1.00,0.50,1.00,1.00,1.00,2.00,2.00,2.000,0.20
+VALORANT-Win64-Shipping.exe,4242,0x000001A2B3C4D500,DXGI,0,512,1,Hardware: Independent Flip,Application,1000350000,3.00,2.00,0.50,4.10,3.90,0.90,9.00,5.00,5.000,0.20
+VALORANT-Win64-Shipping.exe,4242,0x000001A2B3C4D600,DXGI,0,512,1,Composed: Flip,Application,1000360000,1.00,1.00,0.50,1.00,1.00,1.00,2.00,2.00,2.000,0.20
+VALORANT-Win64-Shipping.exe,4242,0x000001A2B3C4D500,DXGI,0,512,1,Hardware: Independent Flip,Application,1000400000,3.00,2.00,0.50,4.10,3.90,0.90,9.00,5.00,5.000,0.20
+VALORANT-Win64-Shipping.exe,4242,0x000001A2B3C4D500,DXGI,0,512,1,Hardware: Independent Flip,Application,1000450000,3.00,2.00,0.50,4.10,3.90,0.90,9.00,5.00,5.000,0.20
