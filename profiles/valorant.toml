@@ -1,0 +1,25 @@
+# Profil stabil untuk Valorant.
+# stabil TIDAK PERNAH menyentuh proses game, Vanguard (vgc/vgk), atau proses Riot.
+
+game = "VALORANT-Win64-Shipping.exe"
+
+# Proses latar yang diberi Efficiency Mode (EcoQoS + prioritas Below Normal) selama apply berjalan.
+# Hapus nama dari daftar ini kalau voice/aplikasinya jadi patah-patah.
+demote = [
+  "discord.exe",
+  "chrome.exe",
+  "msedge.exe",
+  "msedgewebview2.exe",
+  "steamwebhelper.exe",
+  "onedrive.exe",
+  "searchindexer.exe",
+]
+
+# Power plan selama apply: "high_performance", "ultimate", atau GUID. Dikembalikan saat selesai.
+# Kosongkan (hapus baris) kalau tidak mau diubah.
+power_plan = "high_performance"
+
+# Opsional, default mati. Lihat README bagian "Timer resolution" sebelum menyalakan.
+# timer_resolution_ms = 1.0
+
+reapply_interval_s = 2

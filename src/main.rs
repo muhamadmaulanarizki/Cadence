@@ -1,8 +1,10 @@
 //! stabil: rekam, diagnosa, dan stabilkan frame-time game di Windows.
 
+mod apply;
 mod causes;
 mod model;
 mod presentmon_csv;
+mod profile;
 #[cfg_attr(not(any(windows, feature = "wincheck")), allow(dead_code))]
 mod record;
 mod report;
