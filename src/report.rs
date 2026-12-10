@@ -1,6 +1,6 @@
 //! Laporan sesi: ringkasan teks di terminal dan `report.html` mandiri (SVG inline, tanpa JS eksternal).
 
-use crate::causes::classify;
+use crate::causes::classify_with_ram;
 use crate::model::{Cause, SessionMeta, StutterEvent};
 use crate::presentmon_csv::parse_frames;
 use crate::session::SessionDir;
@@ -8,6 +8,7 @@ use crate::stats::{summarize, Summary};
 use crate::stutter::detect;
 use crate::telemetry_io::read_telemetry;
 use anyhow::{Context, Result};
+use std::collections::HashMap;
 
 pub const MAX_SERIES_POINTS: usize = 4000;
 
@@ -28,27 +29,36 @@ pub fn build(dir: &SessionDir) -> Result<ReportData> {
     let file = std::fs::File::open(dir.frames_csv())
         .with_context(|| format!("frames.csv tidak ditemukan di {}", dir.root.display()))?;
     let frames = parse_frames(file, meta.qpc_freq, &meta.process)?;
-    let telem = if dir.telemetry_csv().is_file() { read_telemetry(&dir.telemetry_csv())? } else { Vec::new() };
+    let mut telem = if dir.telemetry_csv().is_file() { read_telemetry(&dir.telemetry_csv())? } else { Vec::new() };
+    telem.sort_by(|a, b| a.t_s.total_cmp(&b.t_s));
+
+    // Jika CSV PresentMon memakai waktu relatif (TimeInSeconds/CPUStartTime ~0s) sementara telemetri memakai
+    // QPC absolut (ribuan detik), sejajarkan telemetri relatif ke sampel pertama agar diagnosa cocok.
+    if let (Some(f_first), Some(f_last), Some(t_first)) = (frames.first(), frames.last(), telem.first()) {
+        if f_first.t_s < 60.0 && t_first.t_s > f_last.t_s + 60.0 {
+            let offset = t_first.t_s - f_first.t_s;
+            for s in &mut telem {
+                s.t_s -= offset;
+            }
+        }
+    }
 
     let raw = detect(&frames, meta.target_fps);
     let events: Vec<(StutterEvent, Vec<Cause>)> = raw
         .into_iter()
         .map(|ev| {
-            let c = classify(&ev, &frames, &telem, &meta.process);
+            let c = classify_with_ram(&ev, &frames, &telem, &meta.process, meta.ram_total_mb);
             (ev, c)
         })
         .collect();
 
-    let mut counts: Vec<(String, usize)> = Vec::new();
+    let mut counts_map: HashMap<String, usize> = HashMap::new();
     for (_, causes) in &events {
         for c in causes {
-            let label = c.label();
-            match counts.iter_mut().find(|(l, _)| *l == label) {
-                Some((_, n)) => *n += 1,
-                None => counts.push((label, 1)),
-            }
+            *counts_map.entry(c.label()).or_insert(0) += 1;
         }
     }
+    let mut counts: Vec<(String, usize)> = counts_map.into_iter().collect();
     counts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
 
     let t0 = frames.first().map(|f| f.t_s).unwrap_or(0.0);
@@ -127,25 +137,122 @@ fn esc(s: &str) -> String {
 pub fn render_html(r: &ReportData) -> String {
     const W: f64 = 1200.0;
     const H: f64 = 320.0;
-    let dur = r.frame_series.last().map(|p| p.0).unwrap_or(1.0).max(1.0);
-    let ymax = r.frame_series.iter().map(|p| p.1).fold(10.0, f64::max) * 1.1;
-    let x = |t: f64| t / dur * W;
-    let y = |ms: f64| H - ms / ymax * H;
+    const PAD_L: f64 = 48.0;
+    const PAD_B: f64 = 24.0;
+    let plot_w = W - PAD_L - 12.0;
+    let plot_h = H - PAD_B - 12.0;
 
-    let mut svg = format!(r#"<svg viewBox="0 0 {W} {H}" width="100%" preserveAspectRatio="none" style="background:#111">"#);
-    for (ev, _) in &r.events {
-        let ex = x(ev.start_s - r.t0);
-        svg += &format!(r##"<line x1="{ex:.1}" x2="{ex:.1}" y1="0" y2="{H}" stroke="#e5484d" stroke-opacity="0.5"/>"##);
+    let dur = r.frame_series.last().map(|p| p.0).unwrap_or(1.0).max(1.0);
+    let ymax = r.frame_series.iter().map(|p| p.1).fold(20.0, f64::max) * 1.1;
+    let x = |t: f64| PAD_L + (t / dur) * plot_w;
+    let y = |ms: f64| 12.0 + plot_h - (ms / ymax) * plot_h;
+
+    let mut svg = format!(
+        r##"<svg viewBox="0 0 {W} {H}" width="100%" style="background:#111216;border:1px solid #27272d;border-radius:10px">"##
+    );
+
+    // Grid horizontal + label ms
+    for frac in [0.25, 0.5, 0.75, 1.0] {
+        let ms_val = ymax * frac;
+        let gy = y(ms_val);
+        svg += &format!(
+            r##"<line x1="{PAD_L}" x2="{:.1}" y1="{gy:.1}" y2="{gy:.1}" stroke="#22232a" stroke-width="1"/>
+<text x="6" y="{:.1}" fill="#8e8e98" font-size="11" font-family="system-ui,sans-serif">{ms_val:.0}ms</text>"##,
+            W - 12.0,
+            gy + 4.0
+        );
     }
+
+    // Garis referensi target FPS atau 60/144 FPS
+    let ref_fps = r.meta.target_fps.filter(|&f| f > 0).unwrap_or(144);
+    let ref_ms = 1000.0 / ref_fps as f64;
+    if ref_ms < ymax {
+        let ry = y(ref_ms);
+        svg += &format!(
+            r##"<line x1="{PAD_L}" x2="{:.1}" y1="{ry:.1}" y2="{ry:.1}" stroke="#0a84ff" stroke-opacity="0.5" stroke-dasharray="4 4"/>
+<text x="{:.1}" y="{:.1}" fill="#5aa9ff" font-size="10" text-anchor="end" font-family="system-ui,sans-serif">{ref_fps} FPS ({ref_ms:.1}ms)</text>"##,
+            W - 12.0,
+            W - 16.0,
+            (ry - 4.0).max(14.0)
+        );
+    }
+
+    for (ev, causes) in &r.events {
+        let ex = x(ev.start_s - r.t0);
+        let tip = esc(&format!(
+            "{} | {:.1} ms | {}",
+            mmss(ev.start_s - r.t0),
+            ev.worst_frame_ms,
+            causes_str(causes)
+        ));
+        svg += &format!(
+            r##"<line x1="{ex:.1}" x2="{ex:.1}" y1="12" y2="{:.1}" stroke="#e5484d" stroke-opacity="0.55" stroke-width="1.5"><title>{tip}</title></line>"##,
+            12.0 + plot_h
+        );
+    }
+
     let pts: Vec<String> = r.frame_series.iter().map(|&(t, ms)| format!("{:.1},{:.1}", x(t), y(ms))).collect();
-    svg += &format!(r##"<polyline fill="none" stroke="#4cc38a" stroke-width="1" points="{}"/></svg>"##, pts.join(" "));
+    svg += &format!(r##"<polyline fill="none" stroke="#4cc38a" stroke-width="1.2" points="{}"/></svg>"##, pts.join(" "));
+
+    let kpi_html = if let Some(s) = &r.summary {
+        format!(
+            r#"<div class="kpis">
+<div class="kpi"><span>Durasi</span><strong>{}</strong></div>
+<div class="kpi"><span>Avg FPS</span><strong>{:.1}</strong></div>
+<div class="kpi"><span>1% Low</span><strong class="accent">{:.1}</strong></div>
+<div class="kpi"><span>0.1% Low</span><strong>{:.1}</strong></div>
+<div class="kpi"><span>Stutter/min</span><strong class="{}">{:.2}</strong></div>
+<div class="kpi"><span>Total Event</span><strong>{}</strong></div>
+</div>"#,
+            mmss(s.duration_s),
+            s.avg_fps,
+            s.low1_fps,
+            s.low01_fps,
+            if s.stutters_per_min > 5.0 { "bad" } else { "ok" },
+            s.stutters_per_min,
+            r.events.len()
+        )
+    } else {
+        String::new()
+    };
+
+    let worst_rows: String = worst_events(r, 15)
+        .into_iter()
+        .map(|(ev, c)| {
+            format!(
+                "<tr><td>{}</td><td>{:.1} ms</td><td>{}</td><td>{}</td></tr>",
+                mmss(ev.start_s - r.t0),
+                ev.worst_frame_ms,
+                ev.frame_count,
+                esc(&causes_str(c))
+            )
+        })
+        .collect();
+    let table_html = if worst_rows.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<h2>Stutter Terburuk</h2><table><thead><tr><th>Waktu</th><th>Frame Terburuk</th><th>Frame</th><th>Penyebab</th></tr></thead><tbody>{worst_rows}</tbody></table>"
+        )
+    };
 
     let body = esc(&render_text(r));
     format!(
-        r#"<!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><title>stabil - {}</title>
-<style>body{{font-family:system-ui,sans-serif;background:#0b0b0c;color:#ddd;margin:24px}}pre{{font-size:14px;line-height:1.4}}h1{{font-size:18px}}</style>
-</head><body><h1>Frame time (ms) - {} - garis merah = stutter</h1>{}<pre>{}</pre></body></html>"#,
-        esc(&r.meta.process), esc(&r.meta.process), svg, body
+        r#"<!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><title>Cadence - {}</title>
+<style>body{{font-family:system-ui,-apple-system,sans-serif;background:#0b0b0e;color:#e4e4e7;margin:24px;max-width:1240px}}
+h1{{font-size:18px;margin-bottom:4px}}h2{{font-size:15px;margin-top:22px}}
+.sub{{color:#9ca3af;font-size:13px;margin-bottom:14px}}
+.kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:14px 0}}
+.kpi{{background:#141418;border:1px solid #26262c;border-radius:8px;padding:10px 12px}}
+.kpi span{{display:block;font-size:11px;color:#9ca3af}}.kpi strong{{font-size:20px}}
+.accent{{color:#3b82f6}}.ok{{color:#30d158}}.bad{{color:#ff453a}}
+table{{width:100%;border-collapse:collapse;background:#141418;border:1px solid #26262c;border-radius:8px;overflow:hidden;font-size:13px}}
+th,td{{text-align:left;padding:8px 12px;border-bottom:1px solid #22232a}}th{{color:#9ca3af;font-weight:600}}
+pre{{background:#141418;border:1px solid #26262c;border-radius:8px;padding:14px;font-size:13px;line-height:1.45;overflow-x:auto}}</style>
+</head><body><h1>Cadence Frame-Time Report — {}</h1>
+<div class="sub">Garis hijau = frame time (ms) • Garis biru putus-putus = target FPS • Garis merah = stutter</div>
+{kpi_html}{svg}{table_html}<h2>Ringkasan Teks</h2><pre>{body}</pre></body></html>"#,
+        esc(&r.meta.process), esc(&r.meta.process)
     )
 }
 

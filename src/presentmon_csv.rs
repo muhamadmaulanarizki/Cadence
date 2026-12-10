@@ -22,8 +22,19 @@ fn find(headers: &[String], names: &[&str]) -> Option<usize> {
         .find_map(|n| headers.iter().position(|h| h.eq_ignore_ascii_case(n)))
 }
 
-fn num(s: Option<&str>) -> Option<f64> {
-    s.and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite())
+fn num_bytes(s: Option<&[u8]>) -> Option<f64> {
+    let b = s?.trim_ascii();
+    let text = std::str::from_utf8(b).ok()?;
+    text.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+struct RawRow {
+    t_s: f64,
+    frame_ms: f64,
+    cpu_busy_ms: Option<f64>,
+    gpu_busy_ms: Option<f64>,
+    swap_idx: usize,
+    proc_idx: usize,
 }
 
 pub fn parse_frames<R: Read>(r: R, qpc_freq: f64, target_process: &str) -> Result<Vec<Frame>> {
@@ -44,40 +55,77 @@ pub fn parse_frames<R: Read>(r: R, qpc_freq: f64, target_process: &str) -> Resul
     let cpu = find(&headers, &["MsCPUBusy", "CPUBusy"]);
     let gpu = find(&headers, &["MsGPUBusy", "GPUBusy"]);
 
-    let mut frames = Vec::new();
-    for rec in rdr.records() {
-        let rec = rec?;
-        let Some(process) = rec.get(app) else { continue };
-        if !process.trim().eq_ignore_ascii_case(target_process) {
+    let target_bytes = target_process.trim().as_bytes();
+    let mut swapchains: Vec<String> = Vec::new();
+    let mut swap_map: HashMap<Vec<u8>, usize> = HashMap::new();
+    let mut swap_counts: Vec<usize> = Vec::new();
+    let mut proc_names: Vec<String> = Vec::new();
+    let mut proc_map: HashMap<Vec<u8>, usize> = HashMap::new();
+
+    let mut rows: Vec<RawRow> = Vec::new();
+    let mut rec = csv::ByteRecord::new();
+    while rdr.read_byte_record(&mut rec)? {
+        let Some(process) = rec.get(app).map(|b| b.trim_ascii()) else { continue };
+        if !process.eq_ignore_ascii_case(target_bytes) {
             continue;
         }
         let t_s = match time {
-            TimeCol::Qpc(i) => num(rec.get(i)).map(|q| q / qpc_freq),
-            TimeCol::Seconds(i) => num(rec.get(i)),
+            TimeCol::Qpc(i) => num_bytes(rec.get(i)).map(|q| q / qpc_freq),
+            TimeCol::Seconds(i) => num_bytes(rec.get(i)),
         };
-        let (Some(t_s), Some(frame_ms)) = (t_s, num(rec.get(frame))) else { continue };
+        let (Some(t_s), Some(frame_ms)) = (t_s, num_bytes(rec.get(frame))) else { continue };
         if frame_ms <= 0.0 {
             continue;
         }
-        frames.push(Frame {
+        let swap_b = swap.and_then(|i| rec.get(i)).unwrap_or(b"").trim_ascii();
+        let swap_idx = if let Some(&idx) = swap_map.get(swap_b) {
+            idx
+        } else {
+            let idx = swapchains.len();
+            swapchains.push(String::from_utf8_lossy(swap_b).into_owned());
+            swap_map.insert(swap_b.to_vec(), idx);
+            swap_counts.push(0);
+            idx
+        };
+        swap_counts[swap_idx] += 1;
+
+        let proc_idx = if let Some(&idx) = proc_map.get(process) {
+            idx
+        } else {
+            let idx = proc_names.len();
+            proc_names.push(String::from_utf8_lossy(process).into_owned());
+            proc_map.insert(process.to_vec(), idx);
+            idx
+        };
+
+        rows.push(RawRow {
             t_s,
             frame_ms,
-            cpu_busy_ms: cpu.and_then(|i| num(rec.get(i))),
-            gpu_busy_ms: gpu.and_then(|i| num(rec.get(i))),
-            swapchain: swap.and_then(|i| rec.get(i)).unwrap_or("").trim().to_string(),
-            process: process.trim().to_string(),
+            cpu_busy_ms: cpu.and_then(|i| num_bytes(rec.get(i))),
+            gpu_busy_ms: gpu.and_then(|i| num_bytes(rec.get(i))),
+            swap_idx,
+            proc_idx,
         });
     }
 
     // Pertahankan hanya swapchain dengan frame terbanyak (buang overlay/launcher).
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for f in &frames {
-        *counts.entry(f.swapchain.as_str()).or_default() += 1;
-    }
-    let Some(dominant) = counts.into_iter().max_by_key(|(_, c)| *c).map(|(s, _)| s.to_string()) else {
-        return Ok(frames);
+    let Some((dominant_idx, &dom_count)) = swap_counts.iter().enumerate().max_by_key(|(_, c)| *c) else {
+        return Ok(Vec::new());
     };
-    frames.retain(|f| f.swapchain == dominant);
+    let dom_swap = &swapchains[dominant_idx];
+    let mut frames: Vec<Frame> = Vec::with_capacity(dom_count);
+    for r in rows {
+        if r.swap_idx == dominant_idx {
+            frames.push(Frame {
+                t_s: r.t_s,
+                frame_ms: r.frame_ms,
+                cpu_busy_ms: r.cpu_busy_ms,
+                gpu_busy_ms: r.gpu_busy_ms,
+                swapchain: dom_swap.clone(),
+                process: proc_names[r.proc_idx].clone(),
+            });
+        }
+    }
     frames.sort_by(|a, b| a.t_s.total_cmp(&b.t_s));
     Ok(frames)
 }

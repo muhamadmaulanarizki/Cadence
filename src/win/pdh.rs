@@ -58,27 +58,37 @@ impl Counter {
         }
     }
 
-    /// Nilai semua instance (counter wildcard `(*)`) sebagai (nama instance, nilai).
-    pub fn array(&self) -> Vec<(String, f64)> {
+    /// Nilai semua instance (counter wildcard `(*)`) dengan buffer yang bisa dipakai ulang.
+    pub fn collect_array(&self, buf: &mut Vec<u64>, mut cb: impl FnMut(&str, f64)) {
         let mut size = 0u32;
         let mut count = 0u32;
         let st = unsafe { PdhGetFormattedCounterArrayW(self.0, PDH_FMT_DOUBLE, &mut size, &mut count, None) };
         if st != PDH_MORE_DATA || size == 0 {
-            return Vec::new();
+            return;
         }
-        // Buffer berisi array item diikuti string nama; alokasikan sebagai u64 agar alignment aman.
-        let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+        let needed = (size as usize).div_ceil(8);
+        if buf.len() < needed {
+            buf.resize(needed, 0);
+        }
         let items = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
         let st = unsafe { PdhGetFormattedCounterArrayW(self.0, PDH_FMT_DOUBLE, &mut size, &mut count, Some(items)) };
         if st != 0 {
-            return Vec::new();
+            return;
         }
         let slice = unsafe { std::slice::from_raw_parts(items, count as usize) };
-        slice
-            .iter()
-            .filter(|it| it.FmtValue.CStatus == PDH_CSTATUS_VALID_DATA)
-            .map(|it| (pwstr(it.szName), unsafe { it.FmtValue.Anonymous.doubleValue }))
-            .collect()
+        for it in slice {
+            if it.FmtValue.CStatus == PDH_CSTATUS_VALID_DATA {
+                cb(&pwstr(it.szName), unsafe { it.FmtValue.Anonymous.doubleValue });
+            }
+        }
+    }
+
+    /// Nilai semua instance (counter wildcard `(*)`) sebagai (nama instance, nilai).
+    pub fn array(&self) -> Vec<(String, f64)> {
+        let mut buf = Vec::new();
+        let mut out = Vec::new();
+        self.collect_array(&mut buf, |name, val| out.push((name.to_string(), val)));
+        out
     }
 }
 

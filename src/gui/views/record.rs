@@ -1,6 +1,8 @@
 use crate::gui::app::StabilApp;
 use crate::gui::theme::{card_frame, pill_badge, Palette};
-use eframe::egui::{self, Color32, CornerRadius, Stroke, Vec2};
+use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Vec2};
+use stabil::record::RecordState;
+use stabil::report::ReportData;
 use stabil::win::presentmon::RELEASES_URL;
 
 pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
@@ -104,6 +106,17 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                     stabil::win::system::open_path_or_url(RELEASES_URL);
                 }
             }
+            if is_recording {
+                match app.record_state {
+                    Some(RecordState::WaitingForTarget) => {
+                        pill_badge(ui, "Waiting for game…", pal.warning, pal.warning_bg);
+                    }
+                    Some(RecordState::Recording) => {
+                        pill_badge(ui, "Capturing frames", pal.success, pal.success_bg);
+                    }
+                    None => {}
+                }
+            }
         });
     });
 
@@ -187,7 +200,17 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
             }
         });
 
-        if let Some(report) = &app.loaded_report {
+        if app.report_rx.is_some() {
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    egui::RichText::new("Analyzing session frames & telemetry…")
+                        .size(12.5)
+                        .color(pal.text_secondary),
+                );
+            });
+        } else if let Some(report) = &app.loaded_report {
             ui.add_space(12.0);
             if let Some(sum) = &report.summary {
                 ui.columns(4, |cols| {
@@ -213,6 +236,11 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                     .size(11.5)
                     .color(pal.text_muted),
                 );
+
+                if !report.frame_series.is_empty() {
+                    ui.add_space(10.0);
+                    frame_time_chart(ui, pal, report);
+                }
             } else {
                 ui.label(
                     egui::RichText::new("Not enough frame data in this session.")
@@ -257,5 +285,118 @@ fn metric_tile(ui: &mut egui::Ui, pal: Palette, label: &str, value: &str, val_co
                 ui.add_space(2.0);
                 ui.label(egui::RichText::new(value).size(20.0).strong().color(val_color));
             });
+        });
+}
+
+fn frame_time_chart(ui: &mut egui::Ui, pal: Palette, report: &ReportData) {
+    egui::Frame::new()
+        .fill(pal.card_bg_subtle)
+        .stroke(Stroke::new(1.0_f32, pal.border_subtle))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("Frame-Time Timeline (ms)")
+                        .size(11.5)
+                        .strong()
+                        .color(pal.text_secondary),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new("Green = Frame ms  •  Red = Stutter")
+                            .size(10.5)
+                            .color(pal.text_muted),
+                    );
+                });
+            });
+            ui.add_space(4.0);
+
+            let desired = Vec2::new(ui.available_width(), 120.0);
+            let (rect, resp) = ui.allocate_exact_size(desired, Sense::hover());
+            let painter = ui.painter_at(rect);
+
+            let dur = report.frame_series.last().map(|p| p.0).unwrap_or(1.0).max(1.0);
+            let ymax = (report.frame_series.iter().map(|p| p.1).fold(16.7, f64::max) * 1.1).max(10.0);
+            let pad_l = 34.0_f32;
+            let plot = Rect::from_min_max(
+                Pos2::new(rect.left() + pad_l, rect.top() + 4.0),
+                Pos2::new(rect.right() - 4.0, rect.bottom() - 4.0),
+            );
+            let to_x = |t: f64| plot.left() + ((t / dur) as f32).clamp(0.0, 1.0) * plot.width();
+            let to_y = |ms: f64| plot.bottom() - ((ms / ymax) as f32).clamp(0.0, 1.0) * plot.height();
+
+            // Grid lines + Y labels
+            for frac in [0.5_f64, 1.0_f64] {
+                let ms_v = ymax * frac;
+                let py = to_y(ms_v);
+                painter.line_segment(
+                    [Pos2::new(plot.left(), py), Pos2::new(plot.right(), py)],
+                    Stroke::new(1.0_f32, pal.border_subtle),
+                );
+                painter.text(
+                    Pos2::new(rect.left() + 2.0, py),
+                    egui::Align2::LEFT_CENTER,
+                    format!("{ms_v:.0}"),
+                    egui::FontId::proportional(10.0),
+                    pal.text_muted,
+                );
+            }
+
+            // Target FPS line
+            let ref_fps = report.meta.target_fps.filter(|&f| f > 0).unwrap_or(144);
+            let ref_ms = 1000.0 / ref_fps as f64;
+            if ref_ms < ymax {
+                let ry = to_y(ref_ms);
+                painter.line_segment(
+                    [Pos2::new(plot.left(), ry), Pos2::new(plot.right(), ry)],
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(10, 132, 255, 110)),
+                );
+            }
+
+            // Stutter markers
+            let stutter_col = Color32::from_rgba_unmultiplied(255, 69, 58, 120);
+            for (ev, _) in &report.events {
+                let ex = to_x(ev.start_s - report.t0);
+                painter.line_segment(
+                    [Pos2::new(ex, plot.top()), Pos2::new(ex, plot.bottom())],
+                    Stroke::new(1.2_f32, stutter_col),
+                );
+            }
+
+            // Frame series polyline (downsample to pixel width for crisp rendering)
+            let max_pts = (plot.width() as usize).max(120);
+            let step = (report.frame_series.len() / max_pts).max(1);
+            let pts: Vec<Pos2> = report
+                .frame_series
+                .chunks(step)
+                .filter_map(|c| {
+                    let peak = c.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+                    Some(Pos2::new(to_x(peak.0), to_y(peak.1)))
+                })
+                .collect();
+            if pts.len() >= 2 {
+                painter.add(egui::Shape::line(pts, Stroke::new(1.2_f32, pal.success)));
+            }
+
+            if let Some(pos) = resp.hover_pos() {
+                if plot.contains(pos) {
+                    let frac = ((pos.x - plot.left()) / plot.width()).clamp(0.0, 1.0) as f64;
+                    let t_hover = frac * dur;
+                    let idx = report.frame_series.partition_point(|p| p.0 < t_hover);
+                    let pt = report
+                        .frame_series
+                        .get(idx.min(report.frame_series.len().saturating_sub(1)));
+                    if let Some(&(t, ms)) = pt {
+                        let fps = if ms > 0.0 { 1000.0 / ms } else { 0.0 };
+                        let s = t.round() as u64;
+                        painter.line_segment(
+                            [Pos2::new(pos.x, plot.top()), Pos2::new(pos.x, plot.bottom())],
+                            Stroke::new(1.0_f32, pal.text_muted),
+                        );
+                        resp.on_hover_text(format!("{:02}:{:02}  •  {ms:.1} ms ({fps:.0} FPS)", s / 60, s % 60));
+                    }
+                }
+            }
         });
 }

@@ -177,9 +177,10 @@ fn apply_cmd(profile_path: Option<&std::path::Path>) -> Result<i32> {
     log.started(&prof);
     log.mark_seen(&journal.changes);
     while !stop.load(Ordering::SeqCst) {
-        let result = apply::apply_once(&prof, &mut ctl, &mut journal);
+        let procs = ctl.list_processes();
+        let result = apply::apply_once_with_procs(&prof, &mut ctl, &mut journal, &procs);
         log.new_changes(&journal.changes);
-        log.track_game(&ctl.list_processes(), &prof.game);
+        log.track_game(&procs, &prof.game);
         match result {
             Ok(0) => {}
             Ok(n) => println!("{n} perubahan baru diterapkan (total tercatat: {}).", journal.changes.len()),

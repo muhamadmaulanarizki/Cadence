@@ -8,6 +8,8 @@ pub const PERF_LIMIT_PCT: f32 = 95.0;
 pub const BG_PCT: f32 = 10.0;
 pub const DISCORD_PCT: f32 = 5.0;
 pub const BOUND_RATIO: f64 = 0.9;
+pub const PAGE_FAULTS_HIGH: f32 = 5000.0;
+pub const RAM_HIGH_PCT: f64 = 92.0;
 
 // Bit alasan throttle NVML (nvmlClocksEventReason*).
 pub const NV_SW_POWER_CAP: u64 = 0x04;
@@ -26,9 +28,21 @@ pub fn parse_top_procs(s: &str) -> Vec<(String, f32)> {
 }
 
 pub fn classify(ev: &StutterEvent, frames: &[Frame], telem: &[TelemetrySample], game_process: &str) -> Vec<Cause> {
+    classify_with_ram(ev, frames, telem, game_process, 0)
+}
+
+pub fn classify_with_ram(
+    ev: &StutterEvent,
+    frames: &[Frame],
+    telem: &[TelemetrySample],
+    game_process: &str,
+    ram_total_mb: u64,
+) -> Vec<Cause> {
     let lo = ev.start_s - WINDOW_S;
     let hi = ev.end_s + WINDOW_S;
-    let near: Vec<&TelemetrySample> = telem.iter().filter(|s| s.t_s >= lo && s.t_s <= hi).collect();
+    let t_start = telem.partition_point(|s| s.t_s < lo);
+    let t_end = telem.partition_point(|s| s.t_s <= hi);
+    let near = &telem[t_start..t_end];
     let bits = |mask: u64| near.iter().any(|s| s.gpu_throttle_bits.is_some_and(|b| b & mask != 0));
 
     let mut causes = Vec::new();
@@ -48,7 +62,7 @@ pub fn classify(ev: &StutterEvent, frames: &[Frame], telem: &[TelemetrySample], 
         causes.push(Cause::OnBattery);
     }
     let game = game_process.to_ascii_lowercase();
-    for s in &near {
+    for s in near {
         for (name, pct) in parse_top_procs(&s.top_procs) {
             let threshold = if name == "discord.exe" { DISCORD_PCT } else { BG_PCT };
             let cause = Cause::BackgroundProc(name.clone());
@@ -57,12 +71,17 @@ pub fn classify(ev: &StutterEvent, frames: &[Frame], telem: &[TelemetrySample], 
             }
         }
     }
+    if near.iter().any(|s| {
+        s.page_faults_ps >= PAGE_FAULTS_HIGH
+            || (ram_total_mb > 0 && (s.ram_used_mb as f64 / ram_total_mb as f64) * 100.0 >= RAM_HIGH_PCT)
+    }) {
+        causes.push(Cause::MemoryPressure);
+    }
 
     if causes.is_empty() {
-        let in_ev: Vec<&Frame> = frames
-            .iter()
-            .filter(|f| f.t_s >= ev.start_s && f.t_s <= ev.end_s)
-            .collect();
+        let f_start = frames.partition_point(|f| f.t_s < ev.start_s);
+        let f_end = frames.partition_point(|f| f.t_s <= ev.end_s);
+        let in_ev = &frames[f_start..f_end];
         let bound = |busy: fn(&Frame) -> Option<f64>| {
             in_ev.iter().any(|f| busy(f).is_some_and(|b| b >= BOUND_RATIO * f.frame_ms))
         };
@@ -202,5 +221,14 @@ mod tests {
             s.cpu_p_limit_mhz_min = 3000;
         })];
         assert_eq!(classify(&ev(), &[], &t, GAME), vec![Cause::CpuThermal, Cause::OnBattery]);
+    }
+
+    #[test]
+    fn memory_pressure_from_page_faults_and_ram() {
+        let t = [sample(10.0, |s| s.page_faults_ps = 6000.0)];
+        assert_eq!(classify(&ev(), &[], &t, GAME), vec![Cause::MemoryPressure]);
+
+        let t2 = [sample(10.0, |s| s.ram_used_mb = 15_500)];
+        assert_eq!(classify_with_ram(&ev(), &[], &t2, GAME, 16_000), vec![Cause::MemoryPressure]);
     }
 }

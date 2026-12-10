@@ -1,10 +1,13 @@
 use crate::gui::theme::{apply_theme, Palette, ThemeMode};
 use crate::gui::titlebar::draw_titlebar;
 use crate::gui::views;
-use crate::gui::worker::{revert_leftovers, ApplyEvent, ApplyWorker, RecordEvent, RecordWorker};
+use crate::gui::worker::{
+    revert_leftovers, spawn_compare, spawn_load_report, ApplyEvent, ApplyWorker, RecordEvent, RecordWorker,
+};
 use eframe::egui::{self, Color32, CornerRadius, Margin, Stroke, Vec2};
-use stabil::{compare, profile, report, session, win};
+use stabil::{compare, profile, record, report, session, win};
 use std::path::PathBuf;
+use std::sync::mpsc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -33,30 +36,35 @@ pub struct StabilApp {
     pub new_demote_input: String,
     pub power_plans: Vec<(String, String, bool)>,
     pub selected_power_plan: Option<String>,
+    pub timer_resolution_ms: Option<f32>,
     pub reapply_interval_s: u64,
 
     // Apply worker state
     pub apply_worker: Option<ApplyWorker>,
     pub demoted_count: usize,
     pub demoted_names: Vec<String>,
+    pub game_running: bool,
 
     // Record & sessions state
     pub record_process: String,
     pub record_target_fps: String,
     pub record_worker: Option<RecordWorker>,
+    pub record_state: Option<record::RecordState>,
     pub sessions: Vec<PathBuf>,
     pub selected_session: Option<PathBuf>,
     pub loaded_report: Option<report::ReportData>,
+    pub report_rx: Option<mpsc::Receiver<(PathBuf, anyhow::Result<report::ReportData>)>>,
 
     // Compare state
     pub compare_a: Option<PathBuf>,
     pub compare_b: Option<PathBuf>,
     pub comparison: Option<compare::Comparison>,
+    pub compare_rx: Option<mpsc::Receiver<anyhow::Result<compare::Comparison>>>,
 
     // Auto scan state
     pub scanned_apps: Vec<profile::ScannedApp>,
     pub show_scan_panel: bool,
-    pub scan_rx: Option<std::sync::mpsc::Receiver<Vec<profile::ScannedApp>>>,
+    pub scan_rx: Option<mpsc::Receiver<Vec<profile::ScannedApp>>>,
 
     // Toast / Banner
     pub banner: Option<(String, bool)>,
@@ -106,19 +114,24 @@ impl StabilApp {
             new_demote_input: String::new(),
             power_plans,
             selected_power_plan: None,
+            timer_resolution_ms: None,
             reapply_interval_s: 2,
             apply_worker: None,
             demoted_count: 0,
             demoted_names: Vec::new(),
+            game_running: false,
             record_process: "VALORANT-Win64-Shipping.exe".to_string(),
             record_target_fps: "144".to_string(),
             record_worker: None,
+            record_state: None,
             sessions: Vec::new(),
             selected_session: None,
             loaded_report: None,
+            report_rx: None,
             compare_a: None,
             compare_b: None,
             comparison: None,
+            compare_rx: None,
             scanned_apps: Vec::new(),
             show_scan_panel: false,
             scan_rx: None,
@@ -136,6 +149,7 @@ impl StabilApp {
                 self.game_exe = p.game.clone();
                 self.record_process = p.game;
                 self.demote_list = p.demote;
+                self.timer_resolution_ms = p.timer_resolution_ms;
                 self.reapply_interval_s = p.reapply_interval_s;
                 // Only select power plan if it exists in installed Windows power plans
                 if let Some(plan) = p.power_plan {
@@ -150,18 +164,20 @@ impl StabilApp {
     }
 
     pub fn save_profile(&mut self) {
-        let mut out = String::new();
-        out.push_str("# Stabil profile\n");
-        out.push_str(&format!("game = \"{}\"\n\n", self.game_exe.trim()));
-        out.push_str("demote = [\n");
-        for item in &self.demote_list {
-            out.push_str(&format!("  \"{}\",\n", item.trim()));
-        }
-        out.push_str("]\n\n");
-        if let Some(plan) = &self.selected_power_plan {
-            out.push_str(&format!("power_plan = \"{plan}\"\n\n"));
-        }
-        out.push_str(&format!("reapply_interval_s = {}\n", self.reapply_interval_s));
+        let prof = profile::Profile {
+            game: self.game_exe.trim().to_string(),
+            demote: self.demote_list.clone(),
+            power_plan: self.selected_power_plan.clone(),
+            timer_resolution_ms: self.timer_resolution_ms,
+            reapply_interval_s: self.reapply_interval_s.max(1),
+        };
+        let out = match profile::serialize_profile(&prof) {
+            Ok(s) => s,
+            Err(e) => {
+                self.set_banner(format!("Invalid profile: {e:#}"), true);
+                return;
+            }
+        };
 
         // Never overwrite the shipped default profile; always save to user.toml next to it.
         let target = self.profile_path.with_file_name(USER_PROFILE_FILE);
@@ -230,11 +246,12 @@ impl StabilApp {
             game: self.game_exe.trim().to_string(),
             demote: self.demote_list.clone(),
             power_plan: self.selected_power_plan.clone(),
-            timer_resolution_ms: None,
-            reapply_interval_s: self.reapply_interval_s,
+            timer_resolution_ms: self.timer_resolution_ms,
+            reapply_interval_s: self.reapply_interval_s.max(1),
         };
         self.demoted_count = 0;
         self.demoted_names.clear();
+        self.game_running = false;
         self.banner = None;
         self.apply_worker = Some(ApplyWorker::start(prof, self.state_path.clone()));
     }
@@ -246,6 +263,7 @@ impl StabilApp {
         }
         self.demoted_count = 0;
         self.demoted_names.clear();
+        self.game_running = false;
     }
 
     pub fn revert_leftovers(&mut self) {
@@ -265,6 +283,7 @@ impl StabilApp {
     pub fn start_recording(&mut self) {
         let target_fps = self.record_target_fps.trim().parse::<u32>().ok();
         self.banner = None;
+        self.record_state = Some(record::RecordState::WaitingForTarget);
         self.record_worker = Some(RecordWorker::start(
             self.record_process.trim().to_string(),
             target_fps,
@@ -301,22 +320,32 @@ impl StabilApp {
 
     pub fn load_session_report(&mut self, dir: PathBuf) {
         self.selected_session = Some(dir.clone());
-        match session::SessionDir::open(&dir).and_then(|s| report::build(&s)) {
-            Ok(data) => self.loaded_report = Some(data),
-            Err(e) => {
-                self.loaded_report = None;
-                self.set_banner(format!("Failed to load report: {e:#}"), true);
-            }
-        }
+        self.loaded_report = None;
+        self.report_rx = Some(spawn_load_report(dir));
     }
 
     pub fn open_html_report(&mut self, dir: PathBuf) {
-        match session::SessionDir::open(&dir).and_then(|s| {
-            let data = report::build(&s)?;
-            let html = report::render_html(&data);
-            std::fs::write(s.report_html(), html)?;
-            Ok(s.report_html())
-        }) {
+        let res = if let Some(data) = &self.loaded_report {
+            if self.selected_session.as_ref() == Some(&dir) {
+                session::SessionDir::open(&dir).and_then(|s| {
+                    std::fs::write(s.report_html(), report::render_html(data))?;
+                    Ok(s.report_html())
+                })
+            } else {
+                session::SessionDir::open(&dir).and_then(|s| {
+                    let data = report::build(&s)?;
+                    std::fs::write(s.report_html(), report::render_html(&data))?;
+                    Ok(s.report_html())
+                })
+            }
+        } else {
+            session::SessionDir::open(&dir).and_then(|s| {
+                let data = report::build(&s)?;
+                std::fs::write(s.report_html(), report::render_html(&data))?;
+                Ok(s.report_html())
+            })
+        };
+        match res {
             Ok(html_path) => win::system::open_path_or_url(&html_path.display().to_string()),
             Err(e) => self.set_banner(format!("Failed to generate HTML report: {e:#}"), true),
         }
@@ -327,21 +356,9 @@ impl StabilApp {
             self.set_banner("Please select both Session A and Session B.".into(), true);
             return;
         };
-        let res = (|| {
-            let ra = report::build(&session::SessionDir::open(a)?)?;
-            let rb = report::build(&session::SessionDir::open(b)?)?;
-            compare::compare(&ra, &rb)
-        })();
-        match res {
-            Ok(c) => {
-                self.comparison = Some(c);
-                self.banner = None;
-            }
-            Err(e) => {
-                self.comparison = None;
-                self.set_banner(format!("Compare failed: {e:#}"), true);
-            }
-        }
+        self.comparison = None;
+        self.banner = None;
+        self.compare_rx = Some(spawn_compare(a.clone(), b.clone()));
     }
 
     fn handle_apply_events(&mut self, events: Vec<ApplyEvent>) {
@@ -353,10 +370,11 @@ impl StabilApp {
                 ApplyEvent::Updated {
                     demoted_count,
                     demoted_names,
-                    ..
+                    game_running,
                 } => {
                     self.demoted_count = demoted_count;
                     self.demoted_names = demoted_names;
+                    self.game_running = game_running;
                 }
                 ApplyEvent::Warning(w) => self.set_banner(format!("Warning: {w}"), true),
                 ApplyEvent::Stopped { revert_errors } => {
@@ -393,6 +411,9 @@ impl StabilApp {
             let mut err_msg = None;
             for ev in events {
                 match ev {
+                    RecordEvent::State(st) => {
+                        self.record_state = Some(st);
+                    }
                     RecordEvent::Finished { session_dir, reason } => {
                         done_dir = Some((session_dir, reason));
                     }
@@ -403,11 +424,13 @@ impl StabilApp {
             }
             if let Some((dir, reason)) = done_dir {
                 self.record_worker = None;
+                self.record_state = None;
                 self.refresh_sessions();
                 self.load_session_report(dir);
                 self.set_banner(format!("Recording finished ({reason})."), false);
             } else if let Some(e) = err_msg {
                 self.record_worker = None;
+                self.record_state = None;
                 self.set_banner(format!("Recording error: {e}"), true);
             }
         }
@@ -418,11 +441,51 @@ impl StabilApp {
                     self.scanned_apps = apps;
                     self.scan_rx = None;
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err(mpsc::TryRecvError::Disconnected) => {
                     self.scan_rx = None;
                     self.set_banner("Auto scan failed.".into(), true);
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        if let Some(rx) = &self.report_rx {
+            match rx.try_recv() {
+                Ok((dir, Ok(data))) => {
+                    self.report_rx = None;
+                    if self.selected_session.as_ref() == Some(&dir) {
+                        self.loaded_report = Some(data);
+                    }
+                }
+                Ok((_, Err(e))) => {
+                    self.report_rx = None;
+                    self.loaded_report = None;
+                    self.set_banner(format!("Failed to load report: {e:#}"), true);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.report_rx = None;
+                    self.set_banner("Failed to load report.".into(), true);
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        if let Some(rx) = &self.compare_rx {
+            match rx.try_recv() {
+                Ok(Ok(c)) => {
+                    self.compare_rx = None;
+                    self.comparison = Some(c);
+                }
+                Ok(Err(e)) => {
+                    self.compare_rx = None;
+                    self.comparison = None;
+                    self.set_banner(format!("Compare failed: {e:#}"), true);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.compare_rx = None;
+                    self.set_banner("Compare failed.".into(), true);
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
             }
         }
     }
@@ -448,7 +511,12 @@ impl eframe::App for StabilApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_workers();
-        if self.apply_worker.is_some() || self.record_worker.is_some() || self.scan_rx.is_some() {
+        if self.apply_worker.is_some()
+            || self.record_worker.is_some()
+            || self.scan_rx.is_some()
+            || self.report_rx.is_some()
+            || self.compare_rx.is_some()
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
 

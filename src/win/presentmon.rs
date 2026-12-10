@@ -8,6 +8,17 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn apply_no_window(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 pub const SESSION_NAME: &str = "stabil";
 pub const RELEASES_URL: &str = "https://github.com/GameTechDev/PresentMon/releases";
 
@@ -41,7 +52,9 @@ pub fn capture_args(process: &str, out_csv: &Path) -> Vec<String> {
 impl FrameSource for PresentMon {
     fn start(&mut self, process: &str, out_csv: &Path) -> Result<()> {
         let log = std::fs::File::create(out_csv.with_file_name("presentmon.log"))?;
-        let child = Command::new(&self.exe)
+        let mut cmd = Command::new(&self.exe);
+        apply_no_window(&mut cmd);
+        let child = cmd
             .args(capture_args(process, out_csv))
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
@@ -62,7 +75,9 @@ impl FrameSource for PresentMon {
             return Ok(());
         }
         // Hentikan sesi ETW dengan rapi supaya PresentMon menutup CSV-nya.
-        let _ = Command::new(&self.exe)
+        let mut stop_cmd = Command::new(&self.exe);
+        apply_no_window(&mut stop_cmd);
+        let _ = stop_cmd
             .args(["--session_name", SESSION_NAME, "--terminate_existing_session"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())

@@ -16,17 +16,26 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                 Vec2::new(left_w, 0.0),
                 egui::Layout::top_down(egui::Align::LEFT),
                 |ui| {
-                    let heading = if is_running {
-                        "Frame-Time Stabilization Active"
-                    } else {
-                        "Ready to Stabilize"
-                    };
-                    ui.label(
-                        egui::RichText::new(heading)
-                            .size(16.0)
-                            .strong()
-                            .color(pal.text_primary),
-                    );
+                    ui.horizontal_wrapped(|ui| {
+                        let heading = if is_running {
+                            "Frame-Time Stabilization Active"
+                        } else {
+                            "Ready to Stabilize"
+                        };
+                        ui.label(
+                            egui::RichText::new(heading)
+                                .size(16.0)
+                                .strong()
+                                .color(pal.text_primary),
+                        );
+                        if is_running {
+                            if app.game_running {
+                                pill_badge(ui, "Game Running", pal.success, pal.success_bg);
+                            } else {
+                                pill_badge(ui, "Waiting for Game", pal.warning, pal.warning_bg);
+                            }
+                        }
+                    });
                     ui.add_space(3.0);
                     let sub = if is_running {
                         format!(
@@ -225,6 +234,25 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                                 );
                             }
                         });
+                });
+                ui.end_row();
+
+                ui.label(egui::RichText::new("Reapply Interval").size(12.5).color(pal.text_secondary));
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_enabled(
+                        !is_running,
+                        egui::DragValue::new(&mut app.reapply_interval_s)
+                            .range(1..=60)
+                            .suffix(" s"),
+                    );
+                    if let Some(ms) = app.timer_resolution_ms {
+                        pill_badge(
+                            ui,
+                            &format!("Timer: {ms:.2} ms"),
+                            pal.accent,
+                            pal.card_bg_subtle,
+                        );
+                    }
                 });
                 ui.end_row();
             });

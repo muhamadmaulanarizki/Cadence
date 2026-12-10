@@ -35,6 +35,10 @@ impl Gpu {
         Self { nvml }
     }
 
+    pub fn is_available(&self) -> bool {
+        self.nvml.is_some()
+    }
+
     pub fn name(&self) -> Option<String> {
         self.nvml.as_ref()?.device_by_index(0).ok()?.name().ok()
     }

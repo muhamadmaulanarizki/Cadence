@@ -5,6 +5,7 @@
 use super::system;
 use crate::apply::SystemControl;
 use anyhow::{bail, Result};
+use std::cell::RefCell;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use windows::core::GUID;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
@@ -39,6 +40,7 @@ impl Drop for Proc {
 
 pub struct WinControl {
     timer_set: bool,
+    sys: RefCell<System>,
 }
 
 impl Default for WinControl {
@@ -49,13 +51,16 @@ impl Default for WinControl {
 
 impl WinControl {
     pub fn new() -> Self {
-        Self { timer_set: false }
+        Self {
+            timer_set: false,
+            sys: RefCell::new(System::new()),
+        }
     }
 }
 
 impl SystemControl for WinControl {
     fn list_processes(&self) -> Vec<(u32, String)> {
-        let mut s = System::new();
+        let mut s = self.sys.borrow_mut();
         s.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::new());
         s.processes()
             .iter()

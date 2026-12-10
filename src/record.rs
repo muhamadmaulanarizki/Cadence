@@ -6,7 +6,7 @@ use crate::telemetry_io::TelemetryWriter;
 use anyhow::Result;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub trait Sampler {
     fn sample(&mut self) -> TelemetrySample;
@@ -28,6 +28,12 @@ pub trait FrameSource {
 
 pub trait ProcessProbe {
     fn is_running(&mut self, process: &str) -> bool;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordState {
+    WaitingForTarget,
+    Recording,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +68,22 @@ pub fn run_record(
     stop: &AtomicBool,
     tick: Duration,
 ) -> Result<EndReason> {
+    run_record_with_status(process, target_fps, dir, src, sampler, clock, probe, stop, tick, |_| {})
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_record_with_status(
+    process: &str,
+    target_fps: Option<u32>,
+    dir: &SessionDir,
+    src: &mut dyn FrameSource,
+    sampler: &mut dyn Sampler,
+    clock: &dyn Clock,
+    probe: &mut dyn ProcessProbe,
+    stop: &AtomicBool,
+    tick: Duration,
+    mut on_state: impl FnMut(RecordState),
+) -> Result<EndReason> {
     let started = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     let finish = |reason: EndReason, sampler: &dyn Sampler| -> Result<EndReason> {
         let (cpu_name, p_cores, e_cores, gpu_name, ram_total_mb) = sampler.meta_info();
@@ -81,6 +103,7 @@ pub fn run_record(
     };
 
     // 1. Tunggu game berjalan.
+    on_state(RecordState::WaitingForTarget);
     let mut announced = false;
     while !probe.is_running(process) {
         if stop.load(Ordering::SeqCst) {
@@ -96,8 +119,10 @@ pub fn run_record(
     // 2. Rekam.
     let mut writer = TelemetryWriter::create(&dir.telemetry_csv())?;
     src.start(process, &dir.frames_csv())?;
+    on_state(RecordState::Recording);
     println!("Merekam {process}. Tekan Ctrl+C untuk berhenti.");
     let mut n: u32 = 0;
+    let mut next_tick = Instant::now() + tick;
     let reason = loop {
         if stop.load(Ordering::SeqCst) {
             break EndReason::CtrlC;
@@ -110,7 +135,13 @@ pub fn run_record(
         if n.is_multiple_of(PROBE_EVERY_TICKS) && !probe.is_running(process) {
             break EndReason::TargetExited;
         }
-        std::thread::sleep(tick);
+        let now = Instant::now();
+        if next_tick > now {
+            std::thread::sleep(next_tick - now);
+        } else {
+            next_tick = now;
+        }
+        next_tick += tick;
     };
 
     // 3. Selesaikan: hentikan PresentMon dulu supaya CSV-nya di-flush, lalu tulis meta.

@@ -1,5 +1,5 @@
 use anyhow::Result;
-use stabil::{apply, applylog, profile, record, session, win};
+use stabil::{apply, applylog, compare, profile, record, report, session, win};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone)]
 pub enum ApplyEvent {
     Started { game: String },
-    Updated { demoted_count: usize, demoted_names: Vec<String> },
+    Updated { demoted_count: usize, demoted_names: Vec<String>, game_running: bool },
     Warning(String),
     Stopped { revert_errors: Vec<String> },
     Error(String),
@@ -58,36 +58,38 @@ impl ApplyWorker {
                 game: prof.game.clone(),
             });
 
+            let game_lower = prof.game.trim().to_ascii_lowercase();
             while !stop_bg.load(Ordering::SeqCst) {
-                let result = apply::apply_once(&prof, &mut ctl, &mut journal);
+                let procs = ctl.list_processes();
+                let game_running = !game_lower.is_empty() && procs.iter().any(|(_, n)| *n == game_lower);
+                let result = apply::apply_once_with_procs(&prof, &mut ctl, &mut journal, &procs);
                 log.new_changes(&journal.changes);
-                log.track_game(&ctl.list_processes(), &prof.game);
-                match result {
-                    Ok(_) => {
-                        let mut names: Vec<String> = journal
-                            .changes
-                            .iter()
-                            .filter_map(|c| match c {
-                                apply::Change::Priority { name, .. } => Some(name.clone()),
-                                _ => None,
-                            })
-                            .collect();
-                        names.sort();
-                        names.dedup();
-                        let demoted_count = journal
-                            .changes
-                            .iter()
-                            .filter(|c| matches!(c, apply::Change::Priority { .. }))
-                            .count();
-                        let _ = tx.send(ApplyEvent::Updated {
-                            demoted_count,
-                            demoted_names: names,
-                        });
-                    }
-                    Err(e) => {
-                        log.warn(&format!("{e:#}"));
-                        let _ = tx.send(ApplyEvent::Warning(format!("{e:#}")));
-                    }
+                log.track_game(&procs, &prof.game);
+
+                let mut names: Vec<String> = journal
+                    .changes
+                    .iter()
+                    .filter_map(|c| match c {
+                        apply::Change::Priority { name, .. } => Some(name.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                names.sort();
+                names.dedup();
+                let demoted_count = journal
+                    .changes
+                    .iter()
+                    .filter(|c| matches!(c, apply::Change::Priority { .. }))
+                    .count();
+                let _ = tx.send(ApplyEvent::Updated {
+                    demoted_count,
+                    demoted_names: names,
+                    game_running,
+                });
+
+                if let Err(e) = result {
+                    log.warn(&format!("{e:#}"));
+                    let _ = tx.send(ApplyEvent::Warning(format!("{e:#}")));
                 }
 
                 for _ in 0..(prof.reapply_interval_s * 10) {
@@ -145,6 +147,7 @@ pub fn revert_leftovers(state_path: &std::path::Path) -> Result<(usize, Vec<Stri
 
 #[derive(Debug, Clone)]
 pub enum RecordEvent {
+    State(record::RecordState),
     Finished { session_dir: PathBuf, reason: String },
     Error(String),
 }
@@ -172,7 +175,8 @@ impl RecordWorker {
                 let dir = session::SessionDir::new_timestamped(&sessions_root)?;
                 let mut sampler = win::sampler::WinSampler::new()?;
                 let clock = win::sampler::QpcClock::new();
-                let reason = record::run_record(
+                let tx_state = tx.clone();
+                let reason = record::run_record_with_status(
                     &process,
                     target_fps,
                     &dir,
@@ -182,6 +186,9 @@ impl RecordWorker {
                     &mut win::presentmon::SysProbe::new(),
                     &stop_bg,
                     Duration::from_millis(250),
+                    move |st| {
+                        let _ = tx_state.send(RecordEvent::State(st));
+                    },
                 )?;
                 Ok((dir.root, reason.as_str().to_string()))
             })();
@@ -227,4 +234,26 @@ impl RecordWorker {
         }
         self.poll()
     }
+}
+
+pub fn spawn_load_report(dir: PathBuf) -> mpsc::Receiver<(PathBuf, Result<report::ReportData>)> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let res = session::SessionDir::open(&dir).and_then(|s| report::build(&s));
+        let _ = tx.send((dir, res));
+    });
+    rx
+}
+
+pub fn spawn_compare(a: PathBuf, b: PathBuf) -> mpsc::Receiver<Result<compare::Comparison>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let res = (|| {
+            let ra = report::build(&session::SessionDir::open(&a)?)?;
+            let rb = report::build(&session::SessionDir::open(&b)?)?;
+            compare::compare(&ra, &rb)
+        })();
+        let _ = tx.send(res);
+    });
+    rx
 }

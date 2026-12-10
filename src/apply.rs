@@ -72,12 +72,32 @@ impl Journal {
         Ok(())
     }
 
-    fn has_pid(&self, pid: u32, name: &str) -> bool {
+    fn has_priority(&self, pid: u32, name: &str) -> bool {
         self.changes.iter().any(|c| matches!(c, Change::Priority { pid: p, name: n, .. } if *p == pid && n == name))
+    }
+
+    fn has_ecoqos(&self, pid: u32, name: &str) -> bool {
+        self.changes.iter().any(|c| matches!(c, Change::EcoQos { pid: p, name: n } if *p == pid && n == name))
     }
 
     fn has(&self, f: fn(&Change) -> bool) -> bool {
         self.changes.iter().any(f)
+    }
+
+    /// Hapus entri proses yang sudah keluar agar jurnal tidak membengkak di sesi panjang.
+    pub fn prune_dead(&mut self, alive: &[(u32, String)]) -> Result<usize> {
+        let before = self.changes.len();
+        self.changes.retain(|c| match c {
+            Change::Priority { pid, name, .. } | Change::EcoQos { pid, name } => {
+                alive.iter().any(|(p, n)| *p == *pid && n == name)
+            }
+            Change::PowerPlan { .. } | Change::TimerResolution => true,
+        });
+        let removed = before - self.changes.len();
+        if removed > 0 {
+            std::fs::write(&self.path, serde_json::to_string_pretty(&self.changes)?)?;
+        }
+        Ok(removed)
     }
 
     /// Kembalikan semua perubahan dengan urutan terbalik. Proses yang sudah mati (atau PID-nya dipakai
@@ -115,6 +135,18 @@ impl Journal {
 /// Terapkan profil satu kali. Aman dipanggil berulang: PID yang sudah diproses dilewati,
 /// sehingga proses yang restart (PID baru) ikut diproses lagi. Return jumlah perubahan baru.
 pub fn apply_once(p: &Profile, sys: &mut dyn SystemControl, j: &mut Journal) -> Result<usize> {
+    let procs = sys.list_processes();
+    apply_once_with_procs(p, sys, j, &procs)
+}
+
+/// Sama seperti [`apply_once`], tetapi memakai ulang daftar proses yang sudah diambil.
+pub fn apply_once_with_procs(
+    p: &Profile,
+    sys: &mut dyn SystemControl,
+    j: &mut Journal,
+    procs: &[(u32, String)],
+) -> Result<usize> {
+    let _ = j.prune_dead(procs);
     let mut n = 0;
     if let Some(plan) = &p.power_plan {
         if !j.has(|c| matches!(c, Change::PowerPlan { .. })) {
@@ -134,17 +166,38 @@ pub fn apply_once(p: &Profile, sys: &mut dyn SystemControl, j: &mut Journal) -> 
             n += 1;
         }
     }
-    for (pid, name) in sys.list_processes() {
-        if !p.demote.contains(&name) || is_protected(&name, &p.game) || j.has_pid(pid, &name) {
+    let mut errors = Vec::new();
+    for (pid, name) in procs {
+        let pid = *pid;
+        if !p.demote.contains(name) || is_protected(name, &p.game) {
             continue;
         }
-        // Proses yang tidak bisa dibuka (mis. milik sistem) dilewati diam-diam.
-        let Ok(old_class) = sys.get_priority(pid) else { continue };
-        j.record(Change::Priority { pid, name: name.clone(), old_class })?;
-        sys.set_priority(pid, BELOW_NORMAL)?;
-        j.record(Change::EcoQos { pid, name: name.clone() })?;
-        sys.set_ecoqos(pid, true)?;
-        n += 2;
+        let need_prio = !j.has_priority(pid, name);
+        let need_eco = !j.has_ecoqos(pid, name);
+        if !need_prio && !need_eco {
+            continue;
+        }
+        if need_prio {
+            // Proses yang tidak bisa dibuka (mis. milik sistem) dilewati diam-diam.
+            let Ok(old_class) = sys.get_priority(pid) else { continue };
+            j.record(Change::Priority { pid, name: name.clone(), old_class })?;
+            if let Err(e) = sys.set_priority(pid, BELOW_NORMAL) {
+                errors.push(format!("{name} ({pid}) priority: {e:#}"));
+                continue;
+            }
+            n += 1;
+        }
+        if need_eco {
+            j.record(Change::EcoQos { pid, name: name.clone() })?;
+            if let Err(e) = sys.set_ecoqos(pid, true) {
+                errors.push(format!("{name} ({pid}) ecoqos: {e:#}"));
+                continue;
+            }
+            n += 1;
+        }
+    }
+    if !errors.is_empty() {
+        bail!("{}", errors.join("; "));
     }
     Ok(n)
 }
@@ -323,5 +376,26 @@ mod tests {
         assert_eq!(j2.changes.len(), 5);
         assert!(j2.revert_all(&mut s).is_empty());
         assert_eq!(s.plan, BALANCED);
+    }
+
+    #[test]
+    fn apply_continues_after_one_process_fails_and_prunes_dead() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = FakeSys { fail_set_priority: true, ..sys() };
+        let mut j = journal(&d);
+        assert!(apply_once(&profile(None, None), &mut s, &mut j).is_err());
+        // Both matching processes (10 and 11) had Priority recorded before failure.
+        assert_eq!(
+            j.changes.iter().filter(|c| matches!(c, Change::Priority { .. })).count(),
+            2
+        );
+
+        // Now allow priority/ecoqos and drop pid 10 (discord exited).
+        s.fail_set_priority = false;
+        s.procs.retain(|p| p.0 != 10);
+        let n = apply_once(&profile(None, None), &mut s, &mut j).unwrap();
+        assert_eq!(n, 1); // EcoQoS applied for surviving pid 11
+        assert_eq!(j.changes.len(), 2); // Only Priority + EcoQoS for pid 11 remain
+        assert!(j.changes.iter().all(|c| !matches!(c, Change::Priority { pid: 10, .. })));
     }
 }

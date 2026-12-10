@@ -51,6 +51,7 @@ pub enum Cause {
     GpuPower,
     OnBattery,
     BackgroundProc(String),
+    MemoryPressure,
     CpuBound,
     GpuBound,
     Unknown,
@@ -64,6 +65,7 @@ impl Cause {
             Cause::GpuPower => "GPU_POWER".into(),
             Cause::OnBattery => "ON_BATTERY".into(),
             Cause::BackgroundProc(name) => format!("BACKGROUND_PROC {name}"),
+            Cause::MemoryPressure => "MEMORY_PRESSURE".into(),
             Cause::CpuBound => "CPU_BOUND".into(),
             Cause::GpuBound => "GPU_BOUND".into(),
             Cause::Unknown => "UNKNOWN".into(),
@@ -100,6 +102,7 @@ mod tests {
         assert_eq!(Cause::GpuPower.label(), "GPU_POWER");
         assert_eq!(Cause::OnBattery.label(), "ON_BATTERY");
         assert_eq!(Cause::CpuBound.label(), "CPU_BOUND");
+        assert_eq!(Cause::MemoryPressure.label(), "MEMORY_PRESSURE");
         assert_eq!(Cause::GpuBound.label(), "GPU_BOUND");
         assert_eq!(Cause::Unknown.label(), "UNKNOWN");
     }

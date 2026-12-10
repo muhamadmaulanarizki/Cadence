@@ -1,7 +1,7 @@
 //! Profil `apply`: proses mana yang diturunkan prioritasnya dan aksi sistem apa yang dijalankan.
 
 use anyhow::{bail, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Profile {
@@ -12,14 +12,17 @@ pub struct Profile {
     pub reapply_interval_s: u64,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Raw {
     game: String,
     #[serde(default)]
     demote: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     power_plan: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     timer_resolution_ms: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     reapply_interval_s: Option<u64>,
 }
 
@@ -27,7 +30,9 @@ struct Raw {
 /// Pola diakhiri `*` = awalan; selain itu harus sama persis (tanpa peduli huruf besar/kecil).
 pub const PROTECTED: &[&str] = &[
     "vgc.exe", "vgtray.exe", "vgk*", "riot*", "valorant*",
+    "easyanticheat*", "beservice*", "faceit*", "esportal*",
     "csrss.exe", "lsass.exe", "wininit.exe", "winlogon.exe", "services.exe", "smss.exe", "system",
+    "explorer.exe", "svchost.exe", "conhost.exe", "sihost.exe", "fontdrvhost.exe", "ctfmon.exe", "taskmgr.exe",
     "audiodg.exe", "dwm.exe", "stabil.exe", "stabil-gui.exe", "cadence.exe", "presentmon.exe",
 ];
 
@@ -146,6 +151,21 @@ pub fn load_profile(text: &str) -> Result<Profile> {
         timer_resolution_ms: raw.timer_resolution_ms,
         reapply_interval_s: raw.reapply_interval_s.unwrap_or(2).max(1),
     })
+}
+
+pub fn serialize_profile(p: &Profile) -> Result<String> {
+    let raw = Raw {
+        game: p.game.trim().to_string(),
+        demote: p.demote.iter().map(|d| d.trim().to_ascii_lowercase()).collect(),
+        power_plan: p.power_plan.clone(),
+        timer_resolution_ms: p.timer_resolution_ms,
+        reapply_interval_s: Some(p.reapply_interval_s.max(1)),
+    };
+    let body = toml::to_string_pretty(&raw)?;
+    let full = format!("# Cadence / Stabil profile\n{body}");
+    // Validate roundtrip so invalid profiles are never written to disk.
+    load_profile(&full)?;
+    Ok(full)
 }
 
 #[cfg(test)]

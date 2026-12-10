@@ -115,11 +115,19 @@ mod imp {
 
     /// MHz saat ini, batas MHz (MaxMhz × batas throttle termal), dan MHz maksimum per logical CPU.
     pub fn power_info(n_logical: usize) -> Vec<PROCESSOR_POWER_INFORMATION> {
-        let mut buf = vec![PROCESSOR_POWER_INFORMATION::default(); n_logical.max(1)];
+        let mut buf = Vec::new();
+        if power_info_into(&mut buf, n_logical) { buf } else { Vec::new() }
+    }
+
+    pub fn power_info_into(buf: &mut Vec<PROCESSOR_POWER_INFORMATION>, n_logical: usize) -> bool {
+        let needed = n_logical.max(1);
+        if buf.len() != needed {
+            buf.resize(needed, PROCESSOR_POWER_INFORMATION::default());
+        }
         let bytes = (buf.len() * std::mem::size_of::<PROCESSOR_POWER_INFORMATION>()) as u32;
         let st = unsafe {
             CallNtPowerInformation(ProcessorInformation, None, 0, Some(buf.as_mut_ptr() as *mut _), bytes)
         };
-        if st.is_ok() { buf } else { Vec::new() }
+        st.is_ok()
     }
 }

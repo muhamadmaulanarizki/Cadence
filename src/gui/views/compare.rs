@@ -70,10 +70,12 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                 });
 
             ui.add_space(8.0);
+            let is_comparing = app.compare_rx.is_some();
             if ui
-                .add(
+                .add_enabled(
+                    !is_comparing,
                     egui::Button::new(
-                        egui::RichText::new("Compare")
+                        egui::RichText::new(if is_comparing { "Comparing…" } else { "Compare" })
                             .size(12.5)
                             .strong()
                             .color(Color32::WHITE),
@@ -88,7 +90,17 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
             }
         });
 
-        if let Some(cmp) = &app.comparison {
+        if app.compare_rx.is_some() {
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    egui::RichText::new("Comparing sessions…")
+                        .size(12.5)
+                        .color(pal.text_secondary),
+                );
+            });
+        } else if let Some(cmp) = &app.comparison {
             ui.add_space(14.0);
             ui.columns(4, |cols| {
                 delta_card(&mut cols[0], pal, "Avg FPS", cmp.a.avg_fps, cmp.b.avg_fps, true);
@@ -103,6 +115,58 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                     false,
                 );
             });
+
+            let mut labels: Vec<&String> = cmp.causes_a.iter().chain(&cmp.causes_b).map(|(l, _)| l).collect();
+            labels.sort();
+            labels.dedup();
+            if !labels.is_empty() {
+                ui.add_space(14.0);
+                ui.label(
+                    egui::RichText::new("Stutter Causes Breakdown")
+                        .size(12.5)
+                        .strong()
+                        .color(pal.text_secondary),
+                );
+                ui.add_space(6.0);
+                let count_of = |list: &[(String, usize)], lbl: &str| {
+                    list.iter().find(|(x, _)| x == lbl).map(|(_, n)| *n).unwrap_or(0)
+                };
+                egui::Frame::new()
+                    .fill(pal.card_bg_subtle)
+                    .stroke(Stroke::new(1.0_f32, pal.border_subtle))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        egui::Grid::new("compare_causes_grid")
+                            .num_columns(4)
+                            .spacing([24.0, 6.0])
+                            .show(ui, |ui| {
+                                ui.label(egui::RichText::new("Cause").size(11.5).strong().color(pal.text_muted));
+                                ui.label(egui::RichText::new("Baseline (A)").size(11.5).strong().color(pal.text_muted));
+                                ui.label(egui::RichText::new("After (B)").size(11.5).strong().color(pal.text_muted));
+                                ui.label(egui::RichText::new("Delta").size(11.5).strong().color(pal.text_muted));
+                                ui.end_row();
+
+                                for lbl in labels {
+                                    let ca = count_of(&cmp.causes_a, lbl);
+                                    let cb = count_of(&cmp.causes_b, lbl);
+                                    let diff = cb as isize - ca as isize;
+                                    let (d_fg, d_bg) = if diff == 0 {
+                                        (pal.text_secondary, pal.card_bg)
+                                    } else if diff < 0 {
+                                        (pal.success, pal.success_bg)
+                                    } else {
+                                        (pal.danger, pal.danger_bg)
+                                    };
+                                    ui.label(egui::RichText::new(lbl).size(12.0).color(pal.text_primary));
+                                    ui.label(egui::RichText::new(ca.to_string()).size(12.0).color(pal.text_secondary));
+                                    ui.label(egui::RichText::new(cb.to_string()).size(12.0).color(pal.text_primary));
+                                    pill_badge(ui, &format!("{diff:+}"), d_fg, d_bg);
+                                    ui.end_row();
+                                }
+                            });
+                    });
+            }
 
             if !cmp.warnings.is_empty() {
                 ui.add_space(12.0);
