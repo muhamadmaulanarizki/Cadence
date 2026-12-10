@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
@@ -12,38 +12,68 @@ use windows::Win32::Foundation::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, EnumThreadWindows, GetCursorPos, GetMessageW, GetWindow, GetWindowLongPtrW,
     GetWindowRect, KillTimer, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow, TrackPopupMenu, TranslateMessage,
-    GWLP_USERDATA, GW_OWNER, HWND_MESSAGE, IDI_APPLICATION, MF_STRING, MSG, SW_HIDE, SW_RESTORE,
-    SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK,
+    RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow,
+    TrackPopupMenu, TranslateMessage, GWLP_USERDATA, GW_OWNER, HWND_MESSAGE, IDI_APPLICATION,
+    MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, SW_HIDE, SW_RESTORE, SW_SHOW,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK,
     WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSW,
 };
 
 const WM_TRAYICON: u32 = WM_USER + 42;
+const WM_UPDATE_TIP: u32 = WM_USER + 43;
 const IDM_SHOW: usize = 1001;
 const IDM_QUIT: usize = 1002;
+const IDM_TOGGLE_AUTO: usize = 1003;
+const IDM_STOP_STABILIZE: usize = 1004;
 const TIMER_WAKE_CHECK: usize = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayCommand {
     Show,
+    ToggleAuto,
+    StopStabilize,
     Quit,
+}
+
+#[derive(Debug, Clone)]
+pub struct TrayStatus {
+    pub tooltip: String,
+    pub status_line: String,
+    pub is_stabilizing: bool,
+    pub auto_stabilize: bool,
+}
+
+impl Default for TrayStatus {
+    fn default() -> Self {
+        Self {
+            tooltip: "Cadence — FPS Stabilizer".to_string(),
+            status_line: "Status: Idle".to_string(),
+            is_stabilizing: false,
+            auto_stabilize: false,
+        }
+    }
 }
 
 struct TrayState {
     tx: mpsc::Sender<TrayCommand>,
     app_hwnd: Arc<AtomicIsize>,
+    status: Arc<Mutex<TrayStatus>>,
+    nid: NOTIFYICONDATAW,
+    wm_taskbar_created: u32,
     wake: Box<dyn Fn() + Send>,
 }
 
 pub struct TrayIcon {
     hwnd: isize,
     app_hwnd: Arc<AtomicIsize>,
+    status: Arc<Mutex<TrayStatus>>,
     thread: Option<JoinHandle<()>>,
     rx: mpsc::Receiver<TrayCommand>,
 }
@@ -127,6 +157,14 @@ pub fn find_current_thread_window(_title: &str) -> isize {
     found
 }
 
+pub fn is_window_visible(hwnd_raw: isize) -> bool {
+    if hwnd_raw == 0 {
+        return false;
+    }
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) }.as_bool()
+}
+
 pub fn hide_window(hwnd_raw: isize) {
     if hwnd_raw != 0 {
         let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
@@ -147,12 +185,21 @@ pub fn show_window(hwnd_raw: isize) {
     }
 }
 
+fn set_nid_tip(nid: &mut NOTIFYICONDATAW, tip: &str) {
+    nid.szTip.fill(0);
+    let wide: Vec<u16> = tip.encode_utf16().collect();
+    let copy_len = wide.len().min(nid.szTip.len() - 1);
+    nid.szTip[..copy_len].copy_from_slice(&wide[..copy_len]);
+}
+
 impl TrayIcon {
     pub fn start(wake: impl Fn() + Send + 'static) -> Option<Self> {
         let (tx, rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel::<Option<isize>>();
         let app_hwnd = Arc::new(AtomicIsize::new(0));
         let app_hwnd_bg = app_hwnd.clone();
+        let status = Arc::new(Mutex::new(TrayStatus::default()));
+        let status_bg = status.clone();
         let thread = std::thread::spawn(move || {
             let class_name: Vec<u16> = "CadenceTrayClass\0".encode_utf16().collect();
             let hinst: HINSTANCE = unsafe { GetModuleHandleW(None).unwrap_or_default() }.into();
@@ -186,15 +233,8 @@ impl TrayIcon {
                 return;
             };
 
-            let state = Box::new(TrayState {
-                tx,
-                app_hwnd: app_hwnd_bg,
-                wake: Box::new(wake),
-            });
-            let state_ptr = Box::into_raw(state);
-            unsafe {
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
-            }
+            let tb_msg_name: Vec<u16> = "TaskbarCreated\0".encode_utf16().collect();
+            let wm_taskbar_created = unsafe { RegisterWindowMessageW(PCWSTR(tb_msg_name.as_ptr())) };
 
             // MAKEINTRESOURCEW(1) matches the `1 ICON` resource embedded by build.rs.
             let hicon = unsafe { LoadIconW(hinst, PCWSTR(std::ptr::without_provenance(1))) }
@@ -210,11 +250,22 @@ impl TrayIcon {
                 hIcon: hicon,
                 ..Default::default()
             };
-            let tip: Vec<u16> = "Cadence — FPS Stabilizer".encode_utf16().collect();
-            let copy_len = tip.len().min(nid.szTip.len() - 1);
-            nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
+            set_nid_tip(&mut nid, "Cadence — FPS Stabilizer");
             unsafe {
                 let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+            }
+
+            let state = Box::new(TrayState {
+                tx,
+                app_hwnd: app_hwnd_bg,
+                status: status_bg,
+                nid,
+                wm_taskbar_created,
+                wake: Box::new(wake),
+            });
+            let state_ptr = Box::into_raw(state);
+            unsafe {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
             }
 
             let _ = ready_tx.send(Some(hwnd.0 as isize));
@@ -229,7 +280,8 @@ impl TrayIcon {
                     DispatchMessageW(&msg);
                 }
                 let _ = KillTimer(hwnd, TIMER_WAKE_CHECK);
-                let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+                let st = &*state_ptr;
+                let _ = Shell_NotifyIconW(NIM_DELETE, &st.nid);
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 drop(Box::from_raw(state_ptr));
             }
@@ -239,6 +291,7 @@ impl TrayIcon {
             Ok(Some(hwnd)) => Some(Self {
                 hwnd,
                 app_hwnd,
+                status,
                 thread: Some(thread),
                 rx,
             }),
@@ -252,6 +305,22 @@ impl TrayIcon {
     pub fn set_app_hwnd(&self, hwnd: isize) {
         if hwnd != 0 {
             self.app_hwnd.store(hwnd, Ordering::SeqCst);
+        }
+    }
+
+    pub fn set_status(&self, new_status: TrayStatus) {
+        let changed = if let Ok(mut guard) = self.status.lock() {
+            let diff = guard.tooltip != new_status.tooltip;
+            *guard = new_status;
+            diff
+        } else {
+            false
+        };
+        if changed && self.hwnd != 0 {
+            let hwnd = HWND(self.hwnd as *mut core::ffi::c_void);
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_UPDATE_TIP, WPARAM(0), LPARAM(0));
+            }
         }
     }
 
@@ -284,8 +353,29 @@ unsafe extern "system" fn tray_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const TrayState;
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut TrayState;
+    if !ptr.is_null() {
+        let state = unsafe { &mut *ptr };
+        if state.wm_taskbar_created != 0 && msg == state.wm_taskbar_created {
+            unsafe {
+                let _ = Shell_NotifyIconW(NIM_ADD, &state.nid);
+            }
+            return LRESULT(0);
+        }
+    }
     match msg {
+        WM_UPDATE_TIP => {
+            if !ptr.is_null() {
+                let state = unsafe { &mut *ptr };
+                if let Ok(st) = state.status.lock() {
+                    set_nid_tip(&mut state.nid, &st.tooltip);
+                }
+                unsafe {
+                    let _ = Shell_NotifyIconW(NIM_MODIFY, &state.nid);
+                }
+            }
+            LRESULT(0)
+        }
         WM_TRAYICON => {
             let event = (lparam.0 as u32) & 0xFFFF;
             if event == WM_LBUTTONUP || event == WM_LBUTTONDBLCLK {
@@ -297,13 +387,36 @@ unsafe extern "system" fn tray_wnd_proc(
                 }
             } else if event == WM_RBUTTONUP {
                 let mut pt = POINT::default();
+                let cur_status = if !ptr.is_null() {
+                    let state = unsafe { &*ptr };
+                    state.status.lock().map(|g| g.clone()).unwrap_or_default()
+                } else {
+                    TrayStatus::default()
+                };
                 unsafe {
                     let _ = GetCursorPos(&mut pt);
                     if let Ok(menu) = CreatePopupMenu() {
+                        let status_txt: Vec<u16> = format!("{}\0", cur_status.status_line).encode_utf16().collect();
                         let show_txt: Vec<u16> = "Open Cadence\0".encode_utf16().collect();
+                        let stop_txt: Vec<u16> = "Stop & Revert\0".encode_utf16().collect();
+                        let auto_txt: Vec<u16> = "Auto-Stabilize\0".encode_utf16().collect();
                         let quit_txt: Vec<u16> = "Quit\0".encode_utf16().collect();
+
+                        let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(status_txt.as_ptr()));
+                        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
                         let _ = AppendMenuW(menu, MF_STRING, IDM_SHOW, PCWSTR(show_txt.as_ptr()));
+                        if cur_status.is_stabilizing {
+                            let _ = AppendMenuW(menu, MF_STRING, IDM_STOP_STABILIZE, PCWSTR(stop_txt.as_ptr()));
+                        }
+                        let auto_flags = if cur_status.auto_stabilize {
+                            MF_STRING | MF_CHECKED
+                        } else {
+                            MF_STRING
+                        };
+                        let _ = AppendMenuW(menu, auto_flags, IDM_TOGGLE_AUTO, PCWSTR(auto_txt.as_ptr()));
+                        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
                         let _ = AppendMenuW(menu, MF_STRING, IDM_QUIT, PCWSTR(quit_txt.as_ptr()));
+
                         let _ = SetForegroundWindow(hwnd);
                         let _ = TrackPopupMenu(
                             menu,
@@ -329,6 +442,12 @@ unsafe extern "system" fn tray_wnd_proc(
                 if id == IDM_SHOW {
                     show_window(target_hwnd);
                     let _ = state.tx.send(TrayCommand::Show);
+                    (state.wake)();
+                } else if id == IDM_TOGGLE_AUTO {
+                    let _ = state.tx.send(TrayCommand::ToggleAuto);
+                    (state.wake)();
+                } else if id == IDM_STOP_STABILIZE {
+                    let _ = state.tx.send(TrayCommand::StopStabilize);
                     (state.wake)();
                 } else if id == IDM_QUIT {
                     // Unhide first so eframe/winit runs paint/CloseRequested immediately even if minimized to tray.

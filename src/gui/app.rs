@@ -2,11 +2,12 @@ use crate::gui::theme::{apply_theme, Palette, ThemeMode};
 use crate::gui::titlebar::draw_titlebar;
 use crate::gui::views;
 use crate::gui::worker::{
-    revert_leftovers, spawn_compare, spawn_detect_games, spawn_health_check, spawn_load_report,
-    spawn_scan_custom_folder, ApplyEvent, ApplyWorker, GameWatcher, RecordEvent, RecordWorker,
+    revert_leftovers, spawn_compare, spawn_detect_games, spawn_health_check,
+    spawn_install_presentmon, spawn_load_report, spawn_scan_custom_folder, ApplyEvent,
+    ApplyWorker, GameWatcher, RecordEvent, RecordWorker,
 };
 use eframe::egui::{self, Color32, CornerRadius, Margin, Stroke, Vec2};
-use stabil::{applylog, compare, game_detect, profile, record, report, session, win};
+use stabil::{applylog, compare, game_detect, profile, record, report, session, settings, win};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -32,6 +33,7 @@ pub struct StabilApp {
     pub new_profile_input: String,
     pub profile_path: PathBuf,
     pub state_path: PathBuf,
+    pub settings_path: PathBuf,
     pub sessions_root: PathBuf,
     pub presentmon_path: PathBuf,
 
@@ -53,11 +55,14 @@ pub struct StabilApp {
     pub auto_started: bool,
     pub auto_seen_game: bool,
     pub minimize_to_tray: bool,
+    pub start_with_windows: bool,
+    pub pending_start_minimized: bool,
     pub main_hwnd: isize,
     pub watcher: Option<GameWatcher>,
     pub tray: Option<win::tray::TrayIcon>,
     pub single_instance: Option<win::tray::SingleInstance>,
     pub activity_lines: Vec<String>,
+    pub presentmon_install_rx: Option<mpsc::Receiver<anyhow::Result<()>>>,
 
     // Pre-Flight Health Check
     pub health: Option<win::system::HealthSnapshot>,
@@ -100,12 +105,18 @@ pub struct StabilApp {
 }
 
 impl StabilApp {
-    pub fn new(ctx: &egui::Context, single_instance: Option<win::tray::SingleInstance>) -> Self {
+    pub fn new(
+        ctx: &egui::Context,
+        single_instance: Option<win::tray::SingleInstance>,
+        start_minimized: bool,
+    ) -> Self {
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("Cadence.exe"));
         let exe_dir = exe.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
         let state_path = exe_dir.join("state.json");
+        let settings_path = exe_dir.join("settings.json");
         let sessions_root = session::default_sessions_dir(&exe);
         let presentmon_path = exe_dir.join("PresentMon.exe");
+        let gui_cfg = settings::GuiSettings::load_or_default(&settings_path);
 
         let default_profile = [
             exe_dir.join("profiles").join("valorant.toml"),
@@ -121,22 +132,26 @@ impl StabilApp {
             .to_path_buf();
         // The user's edits live in a sibling user.toml (gitignored); valorant.toml stays the shipped default.
         let user_profile = default_profile.with_file_name(USER_PROFILE_FILE);
-        let profile_path = if user_profile.is_file() {
+        let mut profile_path = if user_profile.is_file() {
             user_profile
         } else {
             default_profile
         };
+        if let Some(last) = &gui_cfg.last_profile {
+            let candidate = profiles_dir.join(last);
+            if candidate.is_file() {
+                profile_path = candidate;
+            }
+        }
 
         let power_plans = win::system::list_power_plans();
         let wake_ctx = ctx.clone();
         let tray = win::tray::TrayIcon::start(move || {
-            wake_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            wake_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             wake_ctx.request_repaint();
         });
 
         let mut app = Self {
-            theme: ThemeMode::Dark,
+            theme: if gui_cfg.dark_theme { ThemeMode::Dark } else { ThemeMode::Light },
             tab: Tab::Stabilize,
             is_admin: win::system::is_elevated(),
             profiles_dir,
@@ -144,6 +159,7 @@ impl StabilApp {
             new_profile_input: String::new(),
             profile_path,
             state_path,
+            settings_path,
             sessions_root,
             presentmon_path,
             game_exe: "VALORANT-Win64-Shipping.exe".to_string(),
@@ -165,20 +181,23 @@ impl StabilApp {
             demoted_count: 0,
             demoted_names: Vec::new(),
             game_running: false,
-            auto_stabilize: false,
+            auto_stabilize: gui_cfg.auto_stabilize,
             auto_started: false,
             auto_seen_game: false,
-            minimize_to_tray: false,
+            minimize_to_tray: gui_cfg.minimize_to_tray,
+            start_with_windows: win::system::is_autostart_enabled(),
+            pending_start_minimized: start_minimized && tray.is_some(),
             main_hwnd: 0,
             watcher: None,
             tray,
             single_instance,
             activity_lines: Vec::new(),
+            presentmon_install_rx: None,
             health: None,
             health_rx: None,
             record_process: "VALORANT-Win64-Shipping.exe".to_string(),
             record_target_fps: "144".to_string(),
-            record_duration_mins: 0,
+            record_duration_mins: gui_cfg.record_duration_mins,
             record_worker: None,
             record_state: None,
             sessions: Vec::new(),
@@ -199,7 +218,7 @@ impl StabilApp {
             show_game_detect_panel: false,
             game_detect_rx: None,
             game_filter_input: String::new(),
-            custom_game_dir: String::new(),
+            custom_game_dir: gui_cfg.custom_game_dir,
             banner: None,
         };
 
@@ -208,7 +227,79 @@ impl StabilApp {
         app.refresh_sessions();
         app.refresh_health();
         app.refresh_activity_log();
+        app.sync_watcher();
+        app.sync_tray_status();
         app
+    }
+
+    pub fn save_settings(&self) {
+        let cfg = settings::GuiSettings {
+            dark_theme: self.theme == ThemeMode::Dark,
+            auto_stabilize: self.auto_stabilize,
+            minimize_to_tray: self.minimize_to_tray,
+            last_profile: self
+                .profile_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(ToString::to_string),
+            custom_game_dir: self.custom_game_dir.clone(),
+            record_duration_mins: self.record_duration_mins,
+        };
+        cfg.save(&self.settings_path);
+    }
+
+    pub fn toggle_autostart(&mut self, enable: bool) {
+        match win::system::set_autostart(enable) {
+            Ok(_) => {
+                self.start_with_windows = enable;
+                let msg = if enable {
+                    "Added Cadence (--minimized) to Windows startup."
+                } else {
+                    "Removed Cadence from Windows startup."
+                };
+                self.set_banner(msg.into(), false);
+            }
+            Err(e) => {
+                self.start_with_windows = win::system::is_autostart_enabled();
+                self.set_banner(format!("Startup setting failed: {e:#}"), true);
+            }
+        }
+    }
+
+    pub fn start_install_presentmon(&mut self) {
+        if self.presentmon_install_rx.is_some() {
+            return;
+        }
+        self.banner = None;
+        self.presentmon_install_rx = Some(spawn_install_presentmon(self.presentmon_path.clone()));
+    }
+
+    pub fn sync_tray_status(&self) {
+        let Some(tray) = &self.tray else { return };
+        let is_stabilizing = self.apply_worker.is_some();
+        let (tooltip, status_line) = if is_stabilizing {
+            let tip = format!("Cadence — Active ({}, {} demoted)", self.game_exe, self.demoted_count);
+            let line = format!("Status: Active ({})", self.game_exe);
+            (tip, line)
+        } else if self.watcher.is_some() {
+            (
+                "Cadence — Watching profiles".to_string(),
+                "Status: Watching profiles".to_string(),
+            )
+        } else if self.record_worker.is_some() {
+            (
+                "Cadence — Recording frame times".to_string(),
+                "Status: Recording".to_string(),
+            )
+        } else {
+            ("Cadence — Idle".to_string(), "Status: Idle".to_string())
+        };
+        tray.set_status(win::tray::TrayStatus {
+            tooltip,
+            status_line,
+            is_stabilizing,
+            auto_stabilize: self.auto_stabilize,
+        });
     }
 
     pub fn refresh_profiles(&mut self) {
@@ -230,6 +321,7 @@ impl StabilApp {
         self.selected_power_plan = None;
         self.timer_resolution_ms = None;
         self.load_profile_from_disk();
+        self.save_settings();
         if self.auto_stabilize && self.apply_worker.is_none() {
             self.watcher = Some(GameWatcher::start(self.collect_watch_targets()));
         }
@@ -495,6 +587,7 @@ impl StabilApp {
         self.auto_seen_game = auto_started;
         self.banner = None;
         self.apply_worker = Some(ApplyWorker::start(prof, self.state_path.clone()));
+        self.sync_tray_status();
     }
 
     pub fn stop_stabilizing(&mut self) {
@@ -510,6 +603,7 @@ impl StabilApp {
         self.refresh_activity_log();
         self.refresh_health();
         self.sync_watcher();
+        self.sync_tray_status();
     }
 
     pub fn revert_leftovers(&mut self) {
@@ -870,6 +964,24 @@ impl StabilApp {
             }
         }
 
+        if let Some(rx) = &self.presentmon_install_rx {
+            match rx.try_recv() {
+                Ok(Ok(())) => {
+                    self.presentmon_install_rx = None;
+                    self.set_banner("PresentMon.exe downloaded and installed.".into(), false);
+                }
+                Ok(Err(e)) => {
+                    self.presentmon_install_rx = None;
+                    self.set_banner(format!("{e:#}"), true);
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.presentmon_install_rx = None;
+                    self.set_banner("PresentMon download failed.".into(), true);
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
         if let Some(rx) = &self.compare_rx {
             match rx.try_recv() {
                 Ok(Ok(c)) => {
@@ -891,6 +1003,7 @@ impl StabilApp {
     }
 
     fn shutdown_workers(&mut self) {
+        self.save_settings();
         self.watcher = None;
         if let Some(mut w) = self.apply_worker.take() {
             let _ = w.stop_and_wait();
@@ -921,6 +1034,14 @@ impl eframe::App for StabilApp {
                 }
             }
         }
+        if self.pending_start_minimized {
+            if self.main_hwnd != 0 && win::tray::is_window_visible(self.main_hwnd) {
+                self.pending_start_minimized = false;
+                win::tray::hide_window(self.main_hwnd);
+            } else {
+                ctx.request_repaint();
+            }
+        }
         self.poll_workers();
         if let Some(tray) = &self.tray {
             for cmd in tray.poll() {
@@ -930,6 +1051,17 @@ impl eframe::App for StabilApp {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
+                    win::tray::TrayCommand::ToggleAuto => {
+                        if self.is_admin {
+                            self.auto_stabilize = !self.auto_stabilize;
+                            self.sync_watcher();
+                            self.save_settings();
+                        }
+                    }
+                    win::tray::TrayCommand::StopStabilize => {
+                        self.stop_stabilizing();
+                        win::tray::show_window(self.main_hwnd);
+                    }
                     win::tray::TrayCommand::Quit => {
                         self.shutdown_workers();
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -938,11 +1070,13 @@ impl eframe::App for StabilApp {
                 }
             }
         }
+        self.sync_tray_status();
         if self.apply_worker.is_some()
             || self.watcher.is_some()
             || self.record_worker.is_some()
             || self.scan_rx.is_some()
             || self.game_detect_rx.is_some()
+            || self.presentmon_install_rx.is_some()
             || self.report_rx.is_some()
             || self.compare_rx.is_some()
             || self.health_rx.is_some()
@@ -987,6 +1121,7 @@ impl eframe::App for StabilApp {
                         ThemeMode::Dark => ThemeMode::Light,
                         ThemeMode::Light => ThemeMode::Dark,
                     };
+                    self.save_settings();
                 }
                 if tb.relaunch_admin {
                     self.relaunch_as_admin();

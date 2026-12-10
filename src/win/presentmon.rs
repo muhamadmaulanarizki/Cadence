@@ -22,6 +22,42 @@ fn apply_no_window(cmd: &mut Command) -> &mut Command {
 pub const SESSION_NAME: &str = "stabil";
 pub const RELEASES_URL: &str = "https://github.com/GameTechDev/PresentMon/releases";
 
+/// Download the latest official `PresentMon-*-x64.exe` from GitHub Releases to `dest_exe`.
+pub fn download_latest(dest_exe: &Path) -> Result<()> {
+    let tmp = dest_exe.with_extension("exe.tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let tmp_escaped = tmp.display().to_string().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; \
+         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+         $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/GameTechDev/PresentMon/releases/latest' -Headers @{{'User-Agent'='Cadence'}}; \
+         $asset = $rel.assets | Where-Object {{ $_.name -match '^PresentMon-.*-x64\\.exe$' }} | Select-Object -First 1; \
+         if (-not $asset) {{ throw 'PresentMon x64 executable asset not found in latest release.' }}; \
+         Invoke-WebRequest -Uri $asset.browser_download_url -OutFile '{tmp_escaped}' -Headers @{{'User-Agent'='Cadence'}}"
+    );
+    let mut cmd = Command::new("powershell.exe");
+    apply_no_window(&mut cmd);
+    let out = cmd
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .output()
+        .context("gagal menjalankan PowerShell untuk mengunduh PresentMon")?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        let err = String::from_utf8_lossy(&out.stderr);
+        anyhow::bail!("Gagal mengunduh PresentMon: {}", err.trim());
+    }
+    let len = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+    if len < 100_000 {
+        let _ = std::fs::remove_file(&tmp);
+        anyhow::bail!("File PresentMon yang diunduh tidak valid ({len} bytes)");
+    }
+    if dest_exe.exists() {
+        let _ = std::fs::remove_file(dest_exe);
+    }
+    std::fs::rename(&tmp, dest_exe).context("gagal memindahkan PresentMon.exe")?;
+    Ok(())
+}
+
 pub struct PresentMon {
     exe: PathBuf,
     child: Option<Child>,

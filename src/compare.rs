@@ -170,6 +170,7 @@ mod tests {
             frame_series: vec![],
             cpu_series: vec![],
             gpu_series: vec![],
+            telem_summary: None,
             p99_frame_ms: 10.0,
             worst_frame_ms: 15.0,
             t0: 0.0,

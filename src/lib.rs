@@ -16,6 +16,7 @@ pub mod record;
 pub mod report;
 #[cfg_attr(not(any(windows, feature = "wincheck")), allow(dead_code))]
 pub mod session;
+pub mod settings;
 pub mod stats;
 pub mod stutter;
 pub mod telemetry_io;

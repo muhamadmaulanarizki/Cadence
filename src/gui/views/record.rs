@@ -159,12 +159,30 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                 pill_badge(ui, "PresentMon Ready", pal.success, pal.success_bg);
             } else {
                 pill_badge(ui, "PresentMon Missing", pal.warning, pal.warning_bg);
+                let installing = app.presentmon_install_rx.is_some();
+                if ui
+                    .add_enabled(
+                        !installing,
+                        egui::Button::new(
+                            egui::RichText::new(if installing { "Installing…" } else { "Auto-Install" })
+                                .size(11.5),
+                        )
+                        .corner_radius(CornerRadius::same(6)),
+                    )
+                    .on_hover_text("Automatically download official PresentMon x64 console binary next to Cadence.exe")
+                    .clicked()
+                {
+                    app.start_install_presentmon();
+                }
+                if installing {
+                    ui.spinner();
+                }
                 if ui
                     .add(
-                        egui::Button::new(egui::RichText::new("Download").size(11.5))
+                        egui::Button::new(egui::RichText::new("Manual").size(11.5))
                             .corner_radius(CornerRadius::same(6)),
                     )
-                    .on_hover_text("Download PresentMon console exe and rename to PresentMon.exe next to Cadence.exe")
+                    .on_hover_text("Open GitHub Releases page to download PresentMon.exe manually")
                     .clicked()
                 {
                     stabil::win::system::open_path_or_url(RELEASES_URL);
@@ -358,6 +376,18 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                     .size(11.5)
                     .color(pal.text_muted),
                 );
+                if let Some(ts) = &report.telem_summary {
+                    let temp = ts.peak_gpu_temp_c.map_or_else(|| "-".into(), |t| format!("{t}°C"));
+                    let pwr = ts.avg_gpu_power_w.map_or_else(|| "-".into(), |w| format!("{w:.1}W"));
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Hardware: CPU P-Core avg {} MHz  •  Peak GPU Temp: {temp}  •  Avg GPU Power: {pwr}  •  Peak RAM: {} MB",
+                            ts.avg_cpu_p_mhz, ts.peak_ram_mb
+                        ))
+                        .size(11.5)
+                        .color(pal.text_muted),
+                    );
+                }
 
                 if !report.frame_series.is_empty() {
                     ui.add_space(10.0);

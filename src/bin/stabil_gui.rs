@@ -7,6 +7,7 @@ use eframe::egui;
 
 fn main() -> eframe::Result<()> {
     let is_relaunch = std::env::args().any(|a| a == "--relaunch");
+    let start_minimized = std::env::args().any(|a| a == "--minimized");
     let Some(single_instance) = stabil::win::tray::acquire_single_instance(is_relaunch) else {
         stabil::win::tray::signal_existing_instance();
         return Ok(());
@@ -30,6 +31,12 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Cadence",
         options,
-        Box::new(move |cc| Ok(Box::new(gui::app::StabilApp::new(&cc.egui_ctx, guard.take())))),
+        Box::new(move |cc| {
+            Ok(Box::new(gui::app::StabilApp::new(
+                &cc.egui_ctx,
+                guard.take(),
+                start_minimized,
+            )))
+        }),
     )
 }

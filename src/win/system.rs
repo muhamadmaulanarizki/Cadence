@@ -230,3 +230,61 @@ pub fn open_path_or_url(target: &str) {
         );
     }
 }
+
+const AUTOSTART_TASK_NAME: &str = "CadenceAutoStart";
+
+fn hide_console(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+pub fn is_autostart_enabled() -> bool {
+    let mut cmd = std::process::Command::new("schtasks");
+    hide_console(&mut cmd);
+    cmd.args(["/Query", "/TN", AUTOSTART_TASK_NAME])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+pub fn set_autostart(enabled: bool) -> anyhow::Result<()> {
+    if enabled {
+        let exe = std::env::current_exe()?;
+        let tr = format!("\"{}\" --minimized", exe.display());
+        let mut cmd = std::process::Command::new("schtasks");
+        hide_console(&mut cmd);
+        let out = cmd
+            .args([
+                "/Create",
+                "/TN",
+                AUTOSTART_TASK_NAME,
+                "/TR",
+                &tr,
+                "/SC",
+                "ONLOGON",
+                "/RL",
+                "HIGHEST",
+                "/F",
+            ])
+            .output()?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            anyhow::bail!("schtasks create failed: {}", err.trim());
+        }
+    } else {
+        let mut cmd = std::process::Command::new("schtasks");
+        hide_console(&mut cmd);
+        let out = cmd
+            .args(["/Delete", "/TN", AUTOSTART_TASK_NAME, "/F"])
+            .output()?;
+        if !out.status.success() && is_autostart_enabled() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            anyhow::bail!("schtasks delete failed: {}", err.trim());
+        }
+    }
+    Ok(())
+}

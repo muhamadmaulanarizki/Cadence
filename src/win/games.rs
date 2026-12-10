@@ -129,6 +129,31 @@ fn reg_enum_subkeys(root: HKEY, subkey: &str) -> Vec<String> {
     out
 }
 
+const SKIP_ASSET_DIRS: &[&str] = &[
+    "redist",
+    "_commonredist",
+    "directx",
+    "content",
+    "assets",
+    "data",
+    "movies",
+    "videos",
+    "audio",
+    "sound",
+    "sounds",
+    "localization",
+    "locales",
+    "textures",
+    "shaders",
+    "saved",
+    "logs",
+    "cache",
+    "crashpad",
+    "support",
+    "dlc",
+    "mods",
+];
+
 fn collect_exes_limited(root: &Path, max_depth: usize) -> Vec<(PathBuf, u64)> {
     let mut out = Vec::new();
     let mut stack = vec![(root.to_path_buf(), 0usize)];
@@ -139,7 +164,7 @@ fn collect_exes_limited(root: &Path, max_depth: usize) -> Vec<(PathBuf, u64)> {
             if let Ok(ft) = entry.file_type() {
                 if ft.is_dir() && depth < max_depth {
                     let name_lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                    if name_lower != "redist" && name_lower != "_commonredist" && name_lower != "directx" {
+                    if !SKIP_ASSET_DIRS.contains(&name_lower.as_str()) {
                         stack.push((p, depth + 1));
                     }
                 } else if ft.is_file()
@@ -225,7 +250,46 @@ fn scan_epic() -> Vec<DetectedGame> {
 
 fn scan_riot() -> Vec<DetectedGame> {
     let mut games = Vec::new();
-    // Standard Riot Games locations across drives + RiotClientInstalls.json
+    let mut install_dirs: Vec<(String, PathBuf)> = Vec::new();
+
+    // 1. Parse RiotClientInstalls.json if available for custom install paths.
+    let prog_data = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".to_string());
+    let installs_json = PathBuf::from(&prog_data)
+        .join("Riot Games")
+        .join("RiotClientInstalls.json");
+    if let Ok(text) = std::fs::read_to_string(installs_json) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(assoc) = val.get("associated_client").and_then(|v| v.as_object()) {
+                for (path_str, _) in assoc {
+                    let p = PathBuf::from(path_str);
+                    if p.is_dir() {
+                        let name = p
+                            .parent()
+                            .and_then(|par| par.file_name())
+                            .or_else(|| p.file_name())
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "Riot Game".into());
+                        install_dirs.push((name, p));
+                    }
+                }
+            }
+        }
+    }
+
+    for (name, dir) in install_dirs {
+        let exes = collect_exes_limited(&dir, 3);
+        if let Some(exe_name) = pick_main_game_exe(&exes, &name) {
+            games.push(DetectedGame {
+                display_name: name,
+                exe_name,
+                source: GameSource::Riot,
+                install_dir: Some(dir),
+                is_running: false,
+            });
+        }
+    }
+
+    // 2. Fallback check across drives for standard Riot Games layout.
     let mut roots: Vec<PathBuf> = Vec::new();
     for drive in b'C'..=b'Z' {
         let p = PathBuf::from(format!("{}:\\Riot Games", drive as char));

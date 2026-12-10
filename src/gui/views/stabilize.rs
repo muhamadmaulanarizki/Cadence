@@ -167,9 +167,21 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
             {
                 app.auto_stabilize = auto;
                 app.sync_watcher();
+                app.save_settings();
             }
-            if app.tray.is_some() {
-                ui.checkbox(&mut app.minimize_to_tray, "Minimize to tray on close");
+            if app.tray.is_some() && ui.checkbox(&mut app.minimize_to_tray, "Minimize to tray on close").changed() {
+                app.save_settings();
+            }
+            let mut startup = app.start_with_windows;
+            if ui
+                .add_enabled(
+                    app.is_admin,
+                    egui::Checkbox::new(&mut startup, "Start with Windows (minimized)"),
+                )
+                .on_hover_text("Registers an elevated Task Scheduler entry to launch Cadence in the tray at logon")
+                .changed()
+            {
+                app.toggle_autostart(startup);
             }
             if app.watcher.is_some() && !is_running {
                 pill_badge(ui, "Watching profiles…", pal.accent, pal.card_bg_subtle);

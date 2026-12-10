@@ -1,6 +1,6 @@
 [package]
 name = "stabil"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 description = "Stabilisasi frame-time game di Windows: rekam, diagnosa, terapkan, bandingkan"
 license = "MIT"

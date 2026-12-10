@@ -284,6 +284,14 @@ pub fn spawn_scan_custom_folder(dir: PathBuf) -> mpsc::Receiver<Vec<game_detect:
     rx
 }
 
+pub fn spawn_install_presentmon(dest: PathBuf) -> mpsc::Receiver<Result<()>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(win::presentmon::download_latest(&dest));
+    });
+    rx
+}
+
 pub struct GameWatcher {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,

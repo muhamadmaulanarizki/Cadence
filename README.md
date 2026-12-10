@@ -16,7 +16,7 @@ Built with pure Rust (`eframe`/`egui` + Win32 APIs), **Cadence** uses minimal me
 ## Key Features
 
 - **Clean macOS-Inspired Desktop GUI (`Cadence.exe`):**
-  - Borderless window with custom draggable titlebar, traffic-light window controls, 1px hairline borders, Dark / Light theme toggle, and native **System Tray** support (`Tray` button / Minimize to tray on close).
+  - Borderless window with custom draggable titlebar, traffic-light window controls, 1px hairline borders, Dark / Light theme toggle, persistent GUI preferences (`settings.json`), optional **Start with Windows (`--minimized`)**, and native **System Tray** support (live status, quick actions, and automatic `TaskbarCreated` recovery).
   - One-click **Run as Admin** elevation directly from the titlebar.
   - Three streamlined workspaces: **Stabilize**, **Record & Diagnose**, and **Compare**.
 - **Safe Frame-Time Stabilization (`Stabilize`):**
@@ -28,9 +28,9 @@ Built with pure Rust (`eframe`/`egui` + Win32 APIs), **Cadence** uses minimal me
   - Temporarily switches to your chosen Windows Power Plan (auto-discovers installed plans via `powercfg /list`, including custom plans like ReviOS *Ultra Performance*).
   - **Journaled Auto-Revert (`state.json`) & Live Activity Feed (`stabilize.log`):** Every change is recorded before being applied, dead PIDs are pruned automatically, and recent entries from `stabilize.log` appear right inside the Stabilize tab.
 - **Evidence-Based Recording & Diagnostics (`Record & Diagnose`):**
-  - Integrates with **Intel PresentMon** (console, launched windowless) + Windows PDH / NVML telemetry (including Disk Queue I/O and GPU 3D fallback for non-NVIDIA GPUs) to capture frame-times alongside CPU, GPU, power, memory, and grouped background process spikes.
+  - Integrates with **Intel PresentMon** (console, launched windowless, with one-click **Auto-Install** inside the GUI) + Windows PDH / NVML telemetry (including Disk Queue I/O and GPU 3D fallback for non-NVIDIA GPUs) to capture frame-times alongside CPU, GPU, power, memory, and grouped background process spikes.
   - Optional recording **Timer** (`Unlimited`, `2 min`, `3 min`, `5 min`) for balanced A/B benchmarking, plus **Session Labels**, **Delete**, and **Copy Summary (Markdown)**.
-  - Calculates **Average FPS**, **1% Low**, **0.1% Low**, **Consistency %**, **P99**, and **Stutters/min**, with in-app **Frame-Time & CPU/GPU Correlation Charts**, actionable per-cause recommendations, one-click **`+ Demote`** fixes, and a standalone interactive **`report.html`**.
+  - Calculates **Average FPS**, **1% Low**, **0.1% Low**, **Consistency %**, **P99**, **Stutters/min**, and **Hardware Summary** (CPU P-Core MHz, Peak GPU Temp, Avg GPU Power, Peak RAM), with in-app **Frame-Time & CPU/GPU Correlation Charts**, actionable per-cause recommendations, one-click **`+ Demote`** fixes, and a standalone interactive **`report.html`**.
 - **Before vs. After Comparison (`Compare`):**
   - Side-by-side comparison of baseline vs. stabilized sessions with percentage delta cards, Pacing Consistency, **Stutter Causes Breakdown** table, validity warnings, **Copy Comparison**, and **Export HTML** (`compare_report.html`).
 - **Full CLI Included (`stabil.exe`):**

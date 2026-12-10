@@ -12,6 +12,13 @@ use std::collections::HashMap;
 
 pub const MAX_SERIES_POINTS: usize = 4000;
 
+pub struct TelemSummary {
+    pub avg_cpu_p_mhz: u32,
+    pub peak_gpu_temp_c: Option<u32>,
+    pub avg_gpu_power_w: Option<f32>,
+    pub peak_ram_mb: u64,
+}
+
 pub struct ReportData {
     pub summary: Option<Summary>,
     pub events: Vec<(StutterEvent, Vec<Cause>)>,
@@ -23,6 +30,7 @@ pub struct ReportData {
     pub cpu_series: Vec<(f64, f64)>,
     /// (detik sejak frame pertama, GPU utilization %)
     pub gpu_series: Vec<(f64, f64)>,
+    pub telem_summary: Option<TelemSummary>,
     pub p99_frame_ms: f64,
     pub worst_frame_ms: f64,
     pub t0: f64,
@@ -87,6 +95,7 @@ pub fn build(dir: &SessionDir) -> Result<ReportData> {
         let idx99 = ((ms.len() as f64 * 0.99).floor() as usize).min(ms.len() - 1);
         (ms[idx99], *ms.last().unwrap())
     };
+    let telem_summary = summarize_telemetry(&telem);
     Ok(ReportData {
         summary: summarize(&frames, events.len()),
         events,
@@ -95,10 +104,41 @@ pub fn build(dir: &SessionDir) -> Result<ReportData> {
         frame_series: downsample_max(&series, MAX_SERIES_POINTS),
         cpu_series: downsample_max(&cpu_raw, 1000),
         gpu_series: downsample_max(&gpu_raw, 1000),
+        telem_summary,
         p99_frame_ms,
         worst_frame_ms,
         t0,
         ac_majority: ac_majority(&telem),
+    })
+}
+
+fn summarize_telemetry(telem: &[crate::model::TelemetrySample]) -> Option<TelemSummary> {
+    if telem.is_empty() {
+        return None;
+    }
+    let mhz_vals: Vec<u64> = telem
+        .iter()
+        .filter(|s| s.cpu_p_mhz_avg > 0)
+        .map(|s| s.cpu_p_mhz_avg as u64)
+        .collect();
+    let avg_cpu_p_mhz = if mhz_vals.is_empty() {
+        0
+    } else {
+        (mhz_vals.iter().sum::<u64>() / mhz_vals.len() as u64) as u32
+    };
+    let peak_gpu_temp_c = telem.iter().filter_map(|s| s.gpu_temp_c).max();
+    let gpu_pwr_vals: Vec<f32> = telem.iter().filter_map(|s| s.gpu_power_w).collect();
+    let avg_gpu_power_w = if gpu_pwr_vals.is_empty() {
+        None
+    } else {
+        Some(gpu_pwr_vals.iter().sum::<f32>() / gpu_pwr_vals.len() as f32)
+    };
+    let peak_ram_mb = telem.iter().map(|s| s.ram_used_mb).max().unwrap_or(0);
+    Some(TelemSummary {
+        avg_cpu_p_mhz,
+        peak_gpu_temp_c,
+        avg_gpu_power_w,
+        peak_ram_mb,
     })
 }
 
@@ -143,6 +183,14 @@ pub fn render_text(r: &ReportData) -> String {
         "Durasi        : {}\nFrame         : {}\nFPS rata-rata : {:.1}\n1% low        : {:.1}\n0.1% low      : {:.1}\nStutter/menit : {:.2} ({} event)\n",
         mmss(s.duration_s), s.frames, s.avg_fps, s.low1_fps, s.low01_fps, s.stutters_per_min, r.events.len()
     );
+    if let Some(ts) = &r.telem_summary {
+        let temp = ts.peak_gpu_temp_c.map_or_else(|| "-".into(), |t| format!("{t}°C"));
+        let pwr = ts.avg_gpu_power_w.map_or_else(|| "-".into(), |w| format!("{w:.1}W"));
+        out += &format!(
+            "Hardware      : CPU P-Core avg {} MHz | Peak GPU Temp {temp} | Avg GPU {pwr} | Peak RAM {} MB\n",
+            ts.avg_cpu_p_mhz, ts.peak_ram_mb
+        );
+    }
     if r.events.is_empty() {
         out += "\nTidak ada stutter terdeteksi.\n";
         return out;
@@ -341,6 +389,14 @@ pub fn render_markdown(r: &ReportData) -> String {
             r.p99_frame_ms,
             s.stutters_per_min,
             r.events.len()
+        );
+    }
+    if let Some(ts) = &r.telem_summary {
+        let temp = ts.peak_gpu_temp_c.map_or_else(|| "-".into(), |t| format!("{t}°C"));
+        let pwr = ts.avg_gpu_power_w.map_or_else(|| "-".into(), |w| format!("{w:.1}W"));
+        out += &format!(
+            "- Hardware: CPU P-Core avg {} MHz | Peak GPU Temp: {temp} | Avg GPU Power: {pwr} | Peak RAM: {} MB\n",
+            ts.avg_cpu_p_mhz, ts.peak_ram_mb
         );
     }
     if !r.cause_counts.is_empty() {
