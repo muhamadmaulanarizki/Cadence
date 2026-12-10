@@ -2,3 +2,4 @@ target/
 sessions/
 .superpowers/
 state.json
+profiles/user.toml

@@ -77,7 +77,7 @@ Compiled binaries will be created in `target\release\`:
 2. Click **Run as Admin** in the top-right titlebar (required by Windows to adjust other processes' priority/EcoQoS, switch power plans, and run PresentMon ETW sessions).
 3. In the **Stabilize** tab:
    - Verify your protected game executable (default: `VALORANT-Win64-Shipping.exe`).
-   - Select your desired **Power Plan** and customize the **Background Apps (EcoQoS)** list (manually or via **Auto Scan**), then click **Save Profile**.
+   - Select your desired **Power Plan** and customize the **Background Apps (EcoQoS)** list (manually or via **Auto Scan**), then click **Save Profile**. Your edits are saved to `profiles/user.toml` (gitignored), which the GUI loads instead of the default `profiles/valorant.toml` when it exists.
    - Click **Start Stabilizing** and minimize Cadence while playing.
    - Click **Stop & Revert** (or close Cadence) when finished to restore all priorities and your original power plan.
 4. *(Optional)* In **Record & Diagnose**, click **Start Recording** during a match, then inspect your metrics, stutter causes, and **Open HTML Report**, or compare two sessions in the **Compare** tab.

@@ -13,6 +13,9 @@ pub enum Tab {
     Compare,
 }
 
+/// File the GUI saves to, next to the shipped `valorant.toml` (which it never overwrites).
+const USER_PROFILE_FILE: &str = "user.toml";
+
 pub struct StabilApp {
     pub theme: ThemeMode,
     pub tab: Tab,
@@ -76,6 +79,9 @@ impl StabilApp {
         .into_iter()
         .find(|p| p.is_file())
         .unwrap_or_else(|| exe_dir.join("profiles").join("valorant.toml"));
+        // The user's edits live in a sibling user.toml (gitignored); valorant.toml stays the shipped default.
+        let user_profile = profile_path.with_file_name(USER_PROFILE_FILE);
+        let profile_path = if user_profile.is_file() { user_profile } else { profile_path };
 
         let power_plans = win::system::list_power_plans();
 
@@ -157,11 +163,16 @@ impl StabilApp {
         }
         out.push_str(&format!("reapply_interval_s = {}\n", self.reapply_interval_s));
 
-        if let Some(parent) = self.profile_path.parent() {
+        // Never overwrite the shipped default profile; always save to user.toml next to it.
+        let target = self.profile_path.with_file_name(USER_PROFILE_FILE);
+        if let Some(parent) = target.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        match std::fs::write(&self.profile_path, out) {
-            Ok(_) => self.set_banner("Profile saved successfully.".into(), false),
+        match std::fs::write(&target, out) {
+            Ok(_) => {
+                self.profile_path = target;
+                self.set_banner("Profile saved successfully.".into(), false)
+            }
             Err(e) => self.set_banner(format!("Failed to save profile: {e}"), true),
         }
     }
