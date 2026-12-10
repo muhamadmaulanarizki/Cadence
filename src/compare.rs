@@ -82,6 +82,76 @@ pub fn render_compare(c: &Comparison) -> String {
     out
 }
 
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+pub fn render_compare_html(c: &Comparison, label_a: &str, label_b: &str) -> String {
+    let cards = [
+        ("Avg FPS", c.a.avg_fps, c.b.avg_fps, true),
+        ("1% Low", c.a.low1_fps, c.b.low1_fps, true),
+        ("0.1% Low", c.a.low01_fps, c.b.low01_fps, true),
+        ("Stutters / min", c.a.stutters_per_min, c.b.stutters_per_min, false),
+    ];
+    let mut kpis = String::new();
+    for (title, va, vb, higher_good) in cards {
+        let delta = pct(va, vb);
+        let improved = if higher_good { vb >= va } else { vb <= va };
+        let cls = if (vb - va).abs() < 0.05 { "flat" } else if improved { "ok" } else { "bad" };
+        kpis += &format!(
+            r#"<div class="kpi"><span>{title}</span><strong>{vb:.1}</strong><div class="meta">dari {va:.1} <b class="{cls}">({delta})</b></div></div>"#
+        );
+    }
+
+    let mut labels: Vec<&String> = c.causes_a.iter().chain(&c.causes_b).map(|(l, _)| l).collect();
+    labels.sort();
+    labels.dedup();
+    let get = |v: &[(String, usize)], l: &str| v.iter().find(|(x, _)| x == l).map(|(_, n)| *n).unwrap_or(0);
+    let mut cause_rows = String::new();
+    for l in labels {
+        let ca = get(&c.causes_a, l);
+        let cb = get(&c.causes_b, l);
+        let diff = cb as isize - ca as isize;
+        let cls = if diff == 0 { "flat" } else if diff < 0 { "ok" } else { "bad" };
+        cause_rows += &format!(
+            "<tr><td>{}</td><td>{ca}</td><td>{cb}</td><td class=\"{cls}\">{diff:+}</td></tr>",
+            esc(l)
+        );
+    }
+    let causes_html = if cause_rows.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<h2>Perbandingan Penyebab Stutter</h2><table><thead><tr><th>Penyebab</th><th>Baseline (A)</th><th>After (B)</th><th>Delta</th></tr></thead><tbody>{cause_rows}</tbody></table>"
+        )
+    };
+    let warnings_html: String = c
+        .warnings
+        .iter()
+        .map(|w| format!("<div class=\"warn\">⚠ {}</div>", esc(w)))
+        .collect();
+
+    format!(
+        r#"<!DOCTYPE html><html lang="id"><head><meta charset="utf-8"><title>Cadence Compare</title>
+<style>body{{font-family:system-ui,-apple-system,sans-serif;background:#0b0b0e;color:#e4e4e7;margin:24px;max-width:1000px}}
+h1{{font-size:18px;margin-bottom:4px}}h2{{font-size:15px;margin-top:22px}}.sub{{color:#9ca3af;font-size:13px;margin-bottom:14px}}
+.kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin:14px 0}}
+.kpi{{background:#141418;border:1px solid #26262c;border-radius:8px;padding:12px 14px}}
+.kpi span{{display:block;font-size:11px;color:#9ca3af}}.kpi strong{{font-size:22px}}.meta{{font-size:12px;color:#9ca3af;margin-top:4px}}
+.ok{{color:#30d158}}.bad{{color:#ff453a}}.flat{{color:#9ca3af}}
+.warn{{background:#2b2108;border:1px solid #eab308;color:#fde047;padding:8px 12px;border-radius:8px;margin-top:10px;font-size:13px}}
+table{{width:100%;border-collapse:collapse;background:#141418;border:1px solid #26262c;border-radius:8px;overflow:hidden;font-size:13px}}
+th,td{{text-align:left;padding:8px 12px;border-bottom:1px solid #22232a}}th{{color:#9ca3af;font-weight:600}}</style>
+</head><body><h1>Cadence Compare — Baseline vs. After</h1>
+<div class="sub"><b>A:</b> {} &nbsp;•&nbsp; <b>B:</b> {} &nbsp;•&nbsp; Consistency: {:.0}% → {:.0}%</div>
+<div class="kpis">{kpis}</div>{warnings_html}{causes_html}</body></html>"#,
+        esc(label_a),
+        esc(label_b),
+        c.a.consistency_pct(),
+        c.b.consistency_pct()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,8 +165,13 @@ mod tests {
             meta: SessionMeta {
                 process: process.into(), target_fps: None, started: "x".into(), ended_by: "ctrl_c".into(),
                 cpu_name: "cpu".into(), p_cores: 6, e_cores: 8, gpu_name: None, ram_total_mb: 1, qpc_freq: 1.0,
+                label: None,
             },
             frame_series: vec![],
+            cpu_series: vec![],
+            gpu_series: vec![],
+            p99_frame_ms: 10.0,
+            worst_frame_ms: 15.0,
             t0: 0.0,
             ac_majority: ac,
         }
@@ -146,5 +221,15 @@ mod tests {
         let b = data("g.exe", 600.0, 100.0, 2.0, None, &[]);
         let t = render_compare(&compare(&a, &b).unwrap());
         assert!(!t.contains("NaN") && !t.contains("inf"), "{t}");
+    }
+
+    #[test]
+    fn compare_html_escapes_labels() {
+        let a = data("g.exe", 600.0, 100.0, 4.0, Some(true), &[("UNKNOWN", 5)]);
+        let b = data("g.exe", 600.0, 125.0, 1.0, Some(true), &[("UNKNOWN", 1)]);
+        let c = compare(&a, &b).unwrap();
+        let html = render_compare_html(&c, "<script>a</script>", "after");
+        assert!(!html.contains("<script>a"));
+        assert!(html.contains("Perbandingan Penyebab Stutter"));
     }
 }

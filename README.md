@@ -16,21 +16,23 @@ Built with pure Rust (`eframe`/`egui` + Win32 APIs), **Cadence** uses minimal me
 ## Key Features
 
 - **Clean macOS-Inspired Desktop GUI (`Cadence.exe`):**
-  - Borderless window with custom draggable titlebar, traffic-light window controls, 1px hairline borders, and Dark / Light theme toggle.
+  - Borderless window with custom draggable titlebar, traffic-light window controls, 1px hairline borders, Dark / Light theme toggle, and native **System Tray** support (`Tray` button / Minimize to tray on close).
   - One-click **Run as Admin** elevation directly from the titlebar.
   - Three streamlined workspaces: **Stabilize**, **Record & Diagnose**, and **Compare**.
 - **Safe Frame-Time Stabilization (`Stabilize`):**
-  - Dynamically moves distracting background apps (e.g., Discord, browsers, updaters, indexers) into Windows **Efficiency Mode (`EcoQoS`)** + `Below Normal` priority — ideal for hybrid Intel P-Core/E-Core CPUs so performance cores stay dedicated to your game.
+  - Dynamically moves distracting background apps (e.g., Discord, browsers, updaters, indexers) into Windows **Efficiency Mode (`EcoQoS`)** + `Below Normal` priority, plus best-effort **Low Memory Priority** and **Very Low I/O Priority** — keeping P-Cores, RAM cache, and disk bandwidth dedicated to your game.
+  - **Multi-Game Profiles & Auto-Detect Games:** Switch between `profiles/*.toml`, create new game profiles in one click, or run **Detect Game** to automatically discover installed games (Steam, Epic, Riot, Xbox/Game Pass, GOG, Uninstall Registry, custom folders, and running games).
+  - **Auto-Stabilize (Multi-Profile Game Watcher):** Watches all saved profiles in the background, automatically activates stabilization when any configured game launches, and reverts cleanly when the game exits.
+  - **Pre-Flight System Health Check:** Checks AC charger status, free physical RAM, Windows Game Mode, and active Power Plan before you queue.
   - **Smart Auto Scan:** Scans currently running background apps in a background thread, ranks them by CPU & RAM usage, filters out protected game/anti-cheat/Windows system/driver processes, and lets you add them with one click.
   - Temporarily switches to your chosen Windows Power Plan (auto-discovers installed plans via `powercfg /list`, including custom plans like ReviOS *Ultra Performance*).
-  - **Journaled Auto-Revert (`state.json`):** Every change is recorded before being applied and automatically reverted when you click **Stop & Revert**, close the app, or run **Revert Leftovers** after an unexpected shutdown.
-  - **Activity Log (`stabilize.log`):** Written next to the exe while stabilizing: start/stop time, when the game was detected or exited, each process demoted, power plan switches, and warnings. Use it to confirm Stabilize was actually active during a gaming session.
+  - **Journaled Auto-Revert (`state.json`) & Live Activity Feed (`stabilize.log`):** Every change is recorded before being applied, dead PIDs are pruned automatically, and recent entries from `stabilize.log` appear right inside the Stabilize tab.
 - **Evidence-Based Recording & Diagnostics (`Record & Diagnose`):**
-  - Integrates with **Intel PresentMon** (console) + Windows PDH / NVML telemetry to capture frame-times alongside CPU, GPU, power, and background process spikes.
-  - Calculates **Average FPS**, **1% Low**, **0.1% Low**, and **Stutters/min**, labeling each stutter with its most likely root cause.
-  - Generates a standalone interactive **`report.html`** chart with inline SVG frame-time graphs.
+  - Integrates with **Intel PresentMon** (console, launched windowless) + Windows PDH / NVML telemetry (including Disk Queue I/O and GPU 3D fallback for non-NVIDIA GPUs) to capture frame-times alongside CPU, GPU, power, memory, and grouped background process spikes.
+  - Optional recording **Timer** (`Unlimited`, `2 min`, `3 min`, `5 min`) for balanced A/B benchmarking, plus **Session Labels**, **Delete**, and **Copy Summary (Markdown)**.
+  - Calculates **Average FPS**, **1% Low**, **0.1% Low**, **Consistency %**, **P99**, and **Stutters/min**, with in-app **Frame-Time & CPU/GPU Correlation Charts**, actionable per-cause recommendations, one-click **`+ Demote`** fixes, and a standalone interactive **`report.html`**.
 - **Before vs. After Comparison (`Compare`):**
-  - Side-by-side comparison of baseline vs. stabilized sessions with percentage delta cards and validity warnings (different games, mismatched durations, or AC vs. battery).
+  - Side-by-side comparison of baseline vs. stabilized sessions with percentage delta cards, Pacing Consistency, **Stutter Causes Breakdown** table, validity warnings, **Copy Comparison**, and **Export HTML** (`compare_report.html`).
 - **Full CLI Included (`stabil.exe`):**
   - The original headless CLI binary is preserved and shares the exact same Rust core (`src/lib.rs`).
 
@@ -115,6 +117,8 @@ Run from an **Administrator** terminal:
 | `GPU_POWER` | GPU hit power limit | Plug in AC charger and enable Performance mode |
 | `ON_BATTERY` | Laptop running on battery power | Plug in AC charger |
 | `BACKGROUND_PROC <exe>` | Another process used ≥10% CPU (Discord ≥5%) during stutter | Add process to `demote` list or disable its overlay / hardware acceleration |
+| `MEMORY_PRESSURE` | High page faults (≥5000/s) or RAM usage ≥92% | Close heavy background apps (browsers/IDEs) before gaming |
+| `DISK_IO` | High disk queue length (≥2.0) during stutter | Pause downloads/updates/backups or demote sync apps |
 | `CPU_BOUND` / `GPU_BOUND` | Frame workload exceeded hardware budget with no external bottleneck | Lower in-game graphics settings or close heavy RAM/CPU apps |
 | `UNKNOWN` | No telemetry signal matched | Possible EC/firmware throttling, network spike, or shader compilation |
 

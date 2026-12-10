@@ -16,3 +16,7 @@ pub mod presentmon;
 pub mod control;
 #[cfg(any(windows, feature = "wincheck"))]
 pub mod scan;
+#[cfg(any(windows, feature = "wincheck"))]
+pub mod games;
+#[cfg(any(windows, feature = "wincheck"))]
+pub mod tray;

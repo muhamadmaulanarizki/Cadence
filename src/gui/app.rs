@@ -2,10 +2,12 @@ use crate::gui::theme::{apply_theme, Palette, ThemeMode};
 use crate::gui::titlebar::draw_titlebar;
 use crate::gui::views;
 use crate::gui::worker::{
-    revert_leftovers, spawn_compare, spawn_load_report, ApplyEvent, ApplyWorker, RecordEvent, RecordWorker,
+    revert_leftovers, spawn_compare, spawn_detect_games, spawn_health_check, spawn_load_report,
+    spawn_scan_custom_folder, ApplyEvent, ApplyWorker, GameWatcher, RecordEvent, RecordWorker,
 };
 use eframe::egui::{self, Color32, CornerRadius, Margin, Stroke, Vec2};
-use stabil::{compare, profile, record, report, session, win};
+use stabil::{applylog, compare, game_detect, profile, record, report, session, win};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc;
 
@@ -25,6 +27,9 @@ pub struct StabilApp {
     pub is_admin: bool,
 
     // Paths
+    pub profiles_dir: PathBuf,
+    pub available_profiles: Vec<PathBuf>,
+    pub new_profile_input: String,
     pub profile_path: PathBuf,
     pub state_path: PathBuf,
     pub sessions_root: PathBuf,
@@ -39,19 +44,34 @@ pub struct StabilApp {
     pub timer_resolution_ms: Option<f32>,
     pub reapply_interval_s: u64,
 
-    // Apply worker state
+    // Apply worker & Auto-Stabilize state
     pub apply_worker: Option<ApplyWorker>,
     pub demoted_count: usize,
     pub demoted_names: Vec<String>,
     pub game_running: bool,
+    pub auto_stabilize: bool,
+    pub auto_started: bool,
+    pub auto_seen_game: bool,
+    pub minimize_to_tray: bool,
+    pub watcher: Option<GameWatcher>,
+    pub tray: Option<win::tray::TrayIcon>,
+    pub activity_lines: Vec<String>,
+
+    // Pre-Flight Health Check
+    pub health: Option<win::system::HealthSnapshot>,
+    pub health_rx: Option<mpsc::Receiver<win::system::HealthSnapshot>>,
 
     // Record & sessions state
     pub record_process: String,
     pub record_target_fps: String,
+    pub record_duration_mins: u64,
     pub record_worker: Option<RecordWorker>,
     pub record_state: Option<record::RecordState>,
     pub sessions: Vec<PathBuf>,
+    pub session_labels: HashMap<PathBuf, String>,
     pub selected_session: Option<PathBuf>,
+    pub session_label_input: String,
+    pub confirm_delete_session: bool,
     pub loaded_report: Option<report::ReportData>,
     pub report_rx: Option<mpsc::Receiver<(PathBuf, anyhow::Result<report::ReportData>)>>,
 
@@ -66,20 +86,26 @@ pub struct StabilApp {
     pub show_scan_panel: bool,
     pub scan_rx: Option<mpsc::Receiver<Vec<profile::ScannedApp>>>,
 
+    // Auto game detect state
+    pub detected_games: Vec<game_detect::DetectedGame>,
+    pub show_game_detect_panel: bool,
+    pub game_detect_rx: Option<mpsc::Receiver<Vec<game_detect::DetectedGame>>>,
+    pub game_filter_input: String,
+    pub custom_game_dir: String,
+
     // Toast / Banner
     pub banner: Option<(String, bool)>,
 }
 
 impl StabilApp {
-    pub fn new() -> Self {
+    pub fn new(ctx: &egui::Context) -> Self {
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("Cadence.exe"));
         let exe_dir = exe.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
         let state_path = exe_dir.join("state.json");
         let sessions_root = session::default_sessions_dir(&exe);
         let presentmon_path = exe_dir.join("PresentMon.exe");
 
-        // Locate profiles/valorant.toml either next to exe or in workspace root (two levels up from target/release)
-        let profile_path = [
+        let default_profile = [
             exe_dir.join("profiles").join("valorant.toml"),
             exe_dir.join("..").join("..").join("profiles").join("valorant.toml"),
             PathBuf::from("profiles").join("valorant.toml"),
@@ -87,16 +113,33 @@ impl StabilApp {
         .into_iter()
         .find(|p| p.is_file())
         .unwrap_or_else(|| exe_dir.join("profiles").join("valorant.toml"));
+        let profiles_dir = default_profile
+            .parent()
+            .unwrap_or(std::path::Path::new("profiles"))
+            .to_path_buf();
         // The user's edits live in a sibling user.toml (gitignored); valorant.toml stays the shipped default.
-        let user_profile = profile_path.with_file_name(USER_PROFILE_FILE);
-        let profile_path = if user_profile.is_file() { user_profile } else { profile_path };
+        let user_profile = default_profile.with_file_name(USER_PROFILE_FILE);
+        let profile_path = if user_profile.is_file() {
+            user_profile
+        } else {
+            default_profile
+        };
 
         let power_plans = win::system::list_power_plans();
+        let wake_ctx = ctx.clone();
+        let tray = win::tray::TrayIcon::start(move || {
+            wake_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            wake_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            wake_ctx.request_repaint();
+        });
 
         let mut app = Self {
             theme: ThemeMode::Dark,
             tab: Tab::Stabilize,
             is_admin: win::system::is_elevated(),
+            profiles_dir,
+            available_profiles: Vec::new(),
+            new_profile_input: String::new(),
             profile_path,
             state_path,
             sessions_root,
@@ -120,12 +163,25 @@ impl StabilApp {
             demoted_count: 0,
             demoted_names: Vec::new(),
             game_running: false,
+            auto_stabilize: false,
+            auto_started: false,
+            auto_seen_game: false,
+            minimize_to_tray: false,
+            watcher: None,
+            tray,
+            activity_lines: Vec::new(),
+            health: None,
+            health_rx: None,
             record_process: "VALORANT-Win64-Shipping.exe".to_string(),
             record_target_fps: "144".to_string(),
+            record_duration_mins: 0,
             record_worker: None,
             record_state: None,
             sessions: Vec::new(),
+            session_labels: HashMap::new(),
             selected_session: None,
+            session_label_input: String::new(),
+            confirm_delete_session: false,
             loaded_report: None,
             report_rx: None,
             compare_a: None,
@@ -135,12 +191,129 @@ impl StabilApp {
             scanned_apps: Vec::new(),
             show_scan_panel: false,
             scan_rx: None,
+            detected_games: Vec::new(),
+            show_game_detect_panel: false,
+            game_detect_rx: None,
+            game_filter_input: String::new(),
+            custom_game_dir: String::new(),
             banner: None,
         };
 
+        app.refresh_profiles();
         app.load_profile_from_disk();
         app.refresh_sessions();
+        app.refresh_health();
+        app.refresh_activity_log();
         app
+    }
+
+    pub fn refresh_profiles(&mut self) {
+        let mut profiles = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&self.profiles_dir) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("toml") {
+                    profiles.push(p);
+                }
+            }
+        }
+        profiles.sort();
+        self.available_profiles = profiles;
+    }
+
+    pub fn switch_profile(&mut self, path: PathBuf) {
+        self.profile_path = path;
+        self.selected_power_plan = None;
+        self.timer_resolution_ms = None;
+        self.load_profile_from_disk();
+        if self.auto_stabilize && self.apply_worker.is_none() {
+            self.watcher = Some(GameWatcher::start(self.collect_watch_targets()));
+        }
+    }
+
+    pub fn collect_watch_targets(&self) -> Vec<(PathBuf, String)> {
+        let mut out = Vec::new();
+        let cur = self.game_exe.trim().to_ascii_lowercase();
+        if !cur.is_empty() {
+            out.push((self.profile_path.clone(), cur));
+        }
+        // Prefer user-edited / custom profiles over the shipped valorant.toml fallback.
+        let mut ordered = self.available_profiles.clone();
+        ordered.sort_by_key(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("valorant.toml"))
+        });
+        for p in ordered {
+            if let Ok(text) = std::fs::read_to_string(&p) {
+                if let Ok(prof) = profile::load_profile(&text) {
+                    let g = prof.game.trim().to_ascii_lowercase();
+                    if !g.is_empty() && !out.iter().any(|(_, existing)| existing == &g) {
+                        out.push((p, g));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn create_profile(&mut self, raw_name: &str) {
+        let clean: String = raw_name
+            .trim()
+            .trim_end_matches(".toml")
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        if clean.is_empty() {
+            self.set_banner("Enter a valid profile name (letters, digits, - or _).".into(), true);
+            return;
+        }
+        let target = self.profiles_dir.join(format!("{clean}.toml"));
+        if target.exists() {
+            self.switch_profile(target);
+            self.new_profile_input.clear();
+            return;
+        }
+        let prof = profile::Profile {
+            game: self.game_exe.trim().to_string(),
+            demote: self.demote_list.clone(),
+            power_plan: self.selected_power_plan.clone(),
+            timer_resolution_ms: self.timer_resolution_ms,
+            reapply_interval_s: self.reapply_interval_s.max(1),
+        };
+        let Ok(out) = profile::serialize_profile(&prof) else {
+            self.set_banner("Current profile settings are invalid.".into(), true);
+            return;
+        };
+        let _ = std::fs::create_dir_all(&self.profiles_dir);
+        match std::fs::write(&target, out) {
+            Ok(_) => {
+                self.profile_path = target;
+                self.new_profile_input.clear();
+                self.refresh_profiles();
+                self.set_banner(format!("Created profile '{clean}.toml'."), false);
+            }
+            Err(e) => self.set_banner(format!("Failed to create profile: {e}"), true),
+        }
+    }
+
+    pub fn refresh_health(&mut self) {
+        if self.health_rx.is_none() {
+            self.health_rx = Some(spawn_health_check());
+        }
+    }
+
+    pub fn refresh_activity_log(&mut self) {
+        let log_path = applylog::default_path(&self.state_path);
+        self.activity_lines = applylog::tail_lines(&log_path, 8);
+    }
+
+    pub fn sync_watcher(&mut self) {
+        if self.auto_stabilize && self.is_admin && self.apply_worker.is_none() {
+            self.watcher = Some(GameWatcher::start(self.collect_watch_targets()));
+        } else {
+            self.watcher = None;
+        }
     }
 
     fn load_profile_from_disk(&mut self) {
@@ -179,14 +352,25 @@ impl StabilApp {
             }
         };
 
-        // Never overwrite the shipped default profile; always save to user.toml next to it.
-        let target = self.profile_path.with_file_name(USER_PROFILE_FILE);
+        // Never overwrite the shipped default valorant.toml; save edits to user.toml instead,
+        // while custom named profiles save directly to their own file.
+        let is_shipped_default = self
+            .profile_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("valorant.toml"));
+        let target = if is_shipped_default {
+            self.profile_path.with_file_name(USER_PROFILE_FILE)
+        } else {
+            self.profile_path.clone()
+        };
         if let Some(parent) = target.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
         match std::fs::write(&target, out) {
             Ok(_) => {
                 self.profile_path = target;
+                self.refresh_profiles();
                 self.set_banner("Profile saved successfully.".into(), false)
             }
             Err(e) => self.set_banner(format!("Failed to save profile: {e}"), true),
@@ -211,6 +395,49 @@ impl StabilApp {
         });
         self.show_scan_panel = true;
         self.scan_rx = Some(rx);
+    }
+
+    pub fn start_game_detect(&mut self) {
+        self.show_game_detect_panel = true;
+        if self.game_detect_rx.is_some() {
+            return;
+        }
+        self.game_detect_rx = Some(spawn_detect_games());
+    }
+
+    pub fn start_custom_folder_scan(&mut self) {
+        let dir = PathBuf::from(self.custom_game_dir.trim());
+        if !dir.is_dir() {
+            self.set_banner("Enter an existing folder path (e.g. D:\\Games).".into(), true);
+            return;
+        }
+        self.show_game_detect_panel = true;
+        if self.game_detect_rx.is_some() {
+            return;
+        }
+        self.game_detect_rx = Some(spawn_scan_custom_folder(dir));
+    }
+
+    pub fn select_detected_game(&mut self, display_name: &str, exe_name: &str, create_profile: bool) {
+        self.game_exe = exe_name.trim().to_string();
+        self.record_process = self.game_exe.clone();
+        self.show_game_detect_panel = false;
+        self.sync_watcher();
+        if create_profile {
+            let slug: String = display_name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+                .collect();
+            let slug = slug.trim_matches('-').to_string();
+            let base = if slug.is_empty() {
+                exe_name.trim_end_matches(".exe").to_ascii_lowercase()
+            } else {
+                slug
+            };
+            self.create_profile(&base);
+        } else {
+            self.set_banner(format!("Selected game: {display_name} ({exe_name})."), false);
+        }
     }
 
     pub fn try_add_demote(&mut self, name: &str) -> bool {
@@ -242,6 +469,10 @@ impl StabilApp {
     }
 
     pub fn start_stabilizing(&mut self) {
+        self.start_stabilizing_inner(false);
+    }
+
+    fn start_stabilizing_inner(&mut self, auto_started: bool) {
         let prof = profile::Profile {
             game: self.game_exe.trim().to_string(),
             demote: self.demote_list.clone(),
@@ -249,9 +480,12 @@ impl StabilApp {
             timer_resolution_ms: self.timer_resolution_ms,
             reapply_interval_s: self.reapply_interval_s.max(1),
         };
+        self.watcher = None;
         self.demoted_count = 0;
         self.demoted_names.clear();
-        self.game_running = false;
+        self.game_running = auto_started;
+        self.auto_started = auto_started;
+        self.auto_seen_game = auto_started;
         self.banner = None;
         self.apply_worker = Some(ApplyWorker::start(prof, self.state_path.clone()));
     }
@@ -264,6 +498,11 @@ impl StabilApp {
         self.demoted_count = 0;
         self.demoted_names.clear();
         self.game_running = false;
+        self.auto_started = false;
+        self.auto_seen_game = false;
+        self.refresh_activity_log();
+        self.refresh_health();
+        self.sync_watcher();
     }
 
     pub fn revert_leftovers(&mut self) {
@@ -282,11 +521,17 @@ impl StabilApp {
 
     pub fn start_recording(&mut self) {
         let target_fps = self.record_target_fps.trim().parse::<u32>().ok();
+        let duration_secs = if self.record_duration_mins > 0 {
+            Some(self.record_duration_mins * 60)
+        } else {
+            None
+        };
         self.banner = None;
         self.record_state = Some(record::RecordState::WaitingForTarget);
         self.record_worker = Some(RecordWorker::start(
             self.record_process.trim().to_string(),
             target_fps,
+            duration_secs,
             self.sessions_root.clone(),
             self.presentmon_path.clone(),
         ));
@@ -300,10 +545,18 @@ impl StabilApp {
 
     pub fn refresh_sessions(&mut self) {
         let mut dirs = Vec::new();
+        let mut labels = HashMap::new();
         if let Ok(rd) = std::fs::read_dir(&self.sessions_root) {
             for entry in rd.flatten() {
                 let p = entry.path();
                 if p.is_dir() && p.join("meta.json").is_file() {
+                    if let Ok(s) = session::SessionDir::open(&p) {
+                        if let Ok(m) = s.read_meta() {
+                            if let Some(lbl) = m.label.filter(|l| !l.trim().is_empty()) {
+                                labels.insert(p.clone(), lbl);
+                            }
+                        }
+                    }
                     dirs.push(p);
                 }
             }
@@ -311,6 +564,13 @@ impl StabilApp {
         dirs.sort();
         dirs.reverse();
         self.sessions = dirs;
+        self.session_labels = labels;
+        if let Some(sel) = &self.selected_session {
+            if !self.sessions.contains(sel) {
+                self.selected_session = None;
+                self.loaded_report = None;
+            }
+        }
         if self.selected_session.is_none() {
             if let Some(first) = self.sessions.first().cloned() {
                 self.load_session_report(first);
@@ -318,8 +578,69 @@ impl StabilApp {
         }
     }
 
+    pub fn session_display_name(&self, dir: &std::path::Path) -> String {
+        let base = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("session");
+        match self.session_labels.get(dir) {
+            Some(lbl) => format!("{base} [{lbl}]"),
+            None => base.to_string(),
+        }
+    }
+
+    pub fn save_session_label(&mut self) {
+        let Some(dir) = self.selected_session.clone() else { return };
+        let clean = self.session_label_input.trim().to_string();
+        let new_label = if clean.is_empty() { None } else { Some(clean) };
+        match session::SessionDir::open(&dir).and_then(|s| {
+            let mut m = s.read_meta()?;
+            m.label = new_label.clone();
+            s.write_meta(&m)?;
+            Ok(())
+        }) {
+            Ok(_) => {
+                if let Some(lbl) = &new_label {
+                    self.session_labels.insert(dir.clone(), lbl.clone());
+                } else {
+                    self.session_labels.remove(&dir);
+                }
+                if let Some(rep) = &mut self.loaded_report {
+                    rep.meta.label = new_label;
+                }
+                self.set_banner("Session label updated.".into(), false);
+            }
+            Err(e) => self.set_banner(format!("Failed to update session label: {e:#}"), true),
+        }
+    }
+
+    pub fn delete_selected_session(&mut self) {
+        let Some(dir) = self.selected_session.clone() else { return };
+        self.confirm_delete_session = false;
+        match std::fs::remove_dir_all(&dir) {
+            Ok(_) => {
+                if self.compare_a.as_ref() == Some(&dir) {
+                    self.compare_a = None;
+                    self.comparison = None;
+                }
+                if self.compare_b.as_ref() == Some(&dir) {
+                    self.compare_b = None;
+                    self.comparison = None;
+                }
+                self.selected_session = None;
+                self.loaded_report = None;
+                self.session_label_input.clear();
+                self.refresh_sessions();
+                self.set_banner("Session deleted.".into(), false);
+            }
+            Err(e) => self.set_banner(format!("Failed to delete session: {e}"), true),
+        }
+    }
+
     pub fn load_session_report(&mut self, dir: PathBuf) {
         self.selected_session = Some(dir.clone());
+        self.confirm_delete_session = false;
+        self.session_label_input = self.session_labels.get(&dir).cloned().unwrap_or_default();
         self.loaded_report = None;
         self.report_rx = Some(spawn_load_report(dir));
     }
@@ -361,6 +682,27 @@ impl StabilApp {
         self.compare_rx = Some(spawn_compare(a.clone(), b.clone()));
     }
 
+    pub fn export_compare_html(&mut self) {
+        let Some(cmp) = &self.comparison else { return };
+        let label_a = self
+            .compare_a
+            .as_ref()
+            .map(|p| self.session_display_name(p))
+            .unwrap_or_else(|| "Baseline (A)".to_string());
+        let label_b = self
+            .compare_b
+            .as_ref()
+            .map(|p| self.session_display_name(p))
+            .unwrap_or_else(|| "After (B)".to_string());
+        let html = compare::render_compare_html(cmp, &label_a, &label_b);
+        let _ = std::fs::create_dir_all(&self.sessions_root);
+        let out = self.sessions_root.join("compare_report.html");
+        match std::fs::write(&out, html) {
+            Ok(_) => win::system::open_path_or_url(&out.display().to_string()),
+            Err(e) => self.set_banner(format!("Failed to export comparison HTML: {e}"), true),
+        }
+    }
+
     fn handle_apply_events(&mut self, events: Vec<ApplyEvent>) {
         for ev in events {
             match ev {
@@ -375,6 +717,10 @@ impl StabilApp {
                     self.demoted_count = demoted_count;
                     self.demoted_names = demoted_names;
                     self.game_running = game_running;
+                    if game_running {
+                        self.auto_seen_game = true;
+                    }
+                    self.refresh_activity_log();
                 }
                 ApplyEvent::Warning(w) => self.set_banner(format!("Warning: {w}"), true),
                 ApplyEvent::Stopped { revert_errors } => {
@@ -402,6 +748,25 @@ impl StabilApp {
             self.handle_apply_events(events);
             if finished {
                 self.apply_worker = None;
+                self.refresh_activity_log();
+            } else if self.auto_started && self.auto_seen_game && !self.game_running {
+                self.stop_stabilizing();
+                self.set_banner("Auto-Stabilize: game exited, changes reverted cleanly.".into(), false);
+            }
+        } else if let Some(w) = &self.watcher {
+            if let Some(Some((matched_profile, matched_game))) = w.poll_latest() {
+                if matched_profile != self.profile_path {
+                    self.switch_profile(matched_profile.clone());
+                }
+                self.start_stabilizing_inner(true);
+                let prof_name = matched_profile
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("profile");
+                self.set_banner(
+                    format!("Auto-Stabilize: {matched_game} detected ({prof_name}), stabilizer active."),
+                    false,
+                );
             }
         }
 
@@ -449,11 +814,39 @@ impl StabilApp {
             }
         }
 
+        if let Some(rx) = &self.game_detect_rx {
+            match rx.try_recv() {
+                Ok(games) => {
+                    self.detected_games = games;
+                    self.game_detect_rx = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.game_detect_rx = None;
+                    self.set_banner("Game detection failed.".into(), true);
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        if let Some(rx) = &self.health_rx {
+            match rx.try_recv() {
+                Ok(h) => {
+                    self.health = Some(h);
+                    self.health_rx = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.health_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
         if let Some(rx) = &self.report_rx {
             match rx.try_recv() {
                 Ok((dir, Ok(data))) => {
                     self.report_rx = None;
                     if self.selected_session.as_ref() == Some(&dir) {
+                        self.session_label_input = data.meta.label.clone().unwrap_or_default();
                         self.loaded_report = Some(data);
                     }
                 }
@@ -491,12 +884,14 @@ impl StabilApp {
     }
 
     fn shutdown_workers(&mut self) {
+        self.watcher = None;
         if let Some(mut w) = self.apply_worker.take() {
             let _ = w.stop_and_wait();
         }
         if let Some(mut w) = self.record_worker.take() {
             let _ = w.stop_and_wait();
         }
+        self.tray = None;
     }
 }
 
@@ -511,11 +906,29 @@ impl eframe::App for StabilApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_workers();
+        if let Some(tray) = &self.tray {
+            for cmd in tray.poll() {
+                match cmd {
+                    win::tray::TrayCommand::Show => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                    win::tray::TrayCommand::Quit => {
+                        self.shutdown_workers();
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        return;
+                    }
+                }
+            }
+        }
         if self.apply_worker.is_some()
+            || self.watcher.is_some()
             || self.record_worker.is_some()
             || self.scan_rx.is_some()
+            || self.game_detect_rx.is_some()
             || self.report_rx.is_some()
             || self.compare_rx.is_some()
+            || self.health_rx.is_some()
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
@@ -547,6 +960,7 @@ impl eframe::App for StabilApp {
                     pal,
                     self.theme,
                     self.is_admin,
+                    self.tray.is_some(),
                     status_label,
                     status_fg,
                     status_bg,
@@ -560,9 +974,16 @@ impl eframe::App for StabilApp {
                 if tb.relaunch_admin {
                     self.relaunch_as_admin();
                 }
+                if tb.hide_to_tray {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                }
                 if tb.close_requested {
-                    self.shutdown_workers();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    if self.minimize_to_tray && self.tray.is_some() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    } else {
+                        self.shutdown_workers();
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
                 }
 
                 // 2. Main Content Container

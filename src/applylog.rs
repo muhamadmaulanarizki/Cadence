@@ -17,6 +17,22 @@ pub fn default_path(state_path: &Path) -> PathBuf {
     state_path.with_file_name("stabilize.log")
 }
 
+/// Baca `max_lines` baris terakhir dari `stabilize.log` (aman jika file belum ada).
+pub fn tail_lines(path: &Path, max_lines: usize) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut lines: Vec<String> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(ToString::to_string)
+        .collect();
+    if lines.len() > max_lines {
+        lines.drain(..lines.len() - max_lines);
+    }
+    lines
+}
+
 pub struct ApplyLog {
     file: Option<File>,
     seen: usize,

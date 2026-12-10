@@ -1,5 +1,5 @@
 use anyhow::Result;
-use stabil::{apply, applylog, compare, profile, record, report, session, win};
+use stabil::{apply, applylog, compare, game_detect, profile, record, report, session, win};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -163,6 +163,7 @@ impl RecordWorker {
     pub fn start(
         process: String,
         target_fps: Option<u32>,
+        duration_secs: Option<u64>,
         sessions_root: PathBuf,
         presentmon_exe: PathBuf,
     ) -> Self {
@@ -176,7 +177,7 @@ impl RecordWorker {
                 let mut sampler = win::sampler::WinSampler::new()?;
                 let clock = win::sampler::QpcClock::new();
                 let tx_state = tx.clone();
-                let reason = record::run_record_with_status(
+                let reason = record::run_record_with_options(
                     &process,
                     target_fps,
                     &dir,
@@ -186,6 +187,7 @@ impl RecordWorker {
                     &mut win::presentmon::SysProbe::new(),
                     &stop_bg,
                     Duration::from_millis(250),
+                    duration_secs.map(Duration::from_secs),
                     move |st| {
                         let _ = tx_state.send(RecordEvent::State(st));
                     },
@@ -256,4 +258,98 @@ pub fn spawn_compare(a: PathBuf, b: PathBuf) -> mpsc::Receiver<Result<compare::C
         let _ = tx.send(res);
     });
     rx
+}
+
+pub fn spawn_health_check() -> mpsc::Receiver<win::system::HealthSnapshot> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(win::system::health_snapshot());
+    });
+    rx
+}
+
+pub fn spawn_detect_games() -> mpsc::Receiver<Vec<game_detect::DetectedGame>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(win::games::scan_games());
+    });
+    rx
+}
+
+pub fn spawn_scan_custom_folder(dir: PathBuf) -> mpsc::Receiver<Vec<game_detect::DetectedGame>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(win::games::scan_custom_folder(&dir));
+    });
+    rx
+}
+
+pub struct GameWatcher {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+    rx: mpsc::Receiver<Option<(PathBuf, String)>>,
+}
+
+impl GameWatcher {
+    pub fn start(targets: Vec<(PathBuf, String)>) -> Self {
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let (tx, rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let mut sys = System::new();
+            let clean_targets: Vec<(PathBuf, String)> = targets
+                .into_iter()
+                .map(|(p, g)| (p, g.trim().to_ascii_lowercase()))
+                .filter(|(_, g)| !g.is_empty())
+                .collect();
+            while !stop_bg.load(Ordering::SeqCst) {
+                let matched = if clean_targets.is_empty() {
+                    None
+                } else {
+                    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::new());
+                    let running_names: Vec<String> = sys
+                        .processes()
+                        .values()
+                        .map(|p| p.name().to_string_lossy().to_ascii_lowercase())
+                        .collect();
+                    clean_targets
+                        .iter()
+                        .find(|(_, g)| running_names.iter().any(|r| r == g))
+                        .cloned()
+                };
+                if tx.send(matched).is_err() {
+                    break;
+                }
+                for _ in 0..25 {
+                    if stop_bg.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
+        Self {
+            stop,
+            handle: Some(handle),
+            rx,
+        }
+    }
+
+    pub fn poll_latest(&self) -> Option<Option<(PathBuf, String)>> {
+        let mut latest = None;
+        while let Ok(v) = self.rx.try_recv() {
+            latest = Some(v);
+        }
+        latest
+    }
+}
+
+impl Drop for GameWatcher {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
 }

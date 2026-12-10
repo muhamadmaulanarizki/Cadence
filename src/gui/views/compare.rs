@@ -36,16 +36,14 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
             let name_a = app
                 .compare_a
                 .as_ref()
-                .and_then(|p| p.file_name())
-                .and_then(|n| n.to_str())
-                .unwrap_or("Select A...")
-                .to_string();
+                .map(|p| app.session_display_name(p))
+                .unwrap_or_else(|| "Select A...".to_string());
             egui::ComboBox::from_id_salt("compare_a")
                 .selected_text(name_a)
-                .width(175.0)
+                .width(195.0)
                 .show_ui(ui, |ui| {
                     for p in &app.sessions {
-                        let lbl = p.file_name().and_then(|n| n.to_str()).unwrap_or("session");
+                        let lbl = app.session_display_name(p);
                         ui.selectable_value(&mut app.compare_a, Some(p.clone()), lbl);
                     }
                 });
@@ -55,16 +53,14 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
             let name_b = app
                 .compare_b
                 .as_ref()
-                .and_then(|p| p.file_name())
-                .and_then(|n| n.to_str())
-                .unwrap_or("Select B...")
-                .to_string();
+                .map(|p| app.session_display_name(p))
+                .unwrap_or_else(|| "Select B...".to_string());
             egui::ComboBox::from_id_salt("compare_b")
                 .selected_text(name_b)
-                .width(175.0)
+                .width(195.0)
                 .show_ui(ui, |ui| {
                     for p in &app.sessions {
-                        let lbl = p.file_name().and_then(|n| n.to_str()).unwrap_or("session");
+                        let lbl = app.session_display_name(p);
                         ui.selectable_value(&mut app.compare_b, Some(p.clone()), lbl);
                     }
                 });
@@ -101,6 +97,8 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                 );
             });
         } else if let Some(cmp) = &app.comparison {
+            let mut copy_text: Option<String> = None;
+            let mut export_html = false;
             ui.add_space(14.0);
             ui.columns(4, |cols| {
                 delta_card(&mut cols[0], pal, "Avg FPS", cmp.a.avg_fps, cmp.b.avg_fps, true);
@@ -114,6 +112,39 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                     cmp.b.stutters_per_min,
                     false,
                 );
+            });
+
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Pacing Consistency (1% Low / Avg): {:.0}% → {:.0}%",
+                        cmp.a.consistency_pct(),
+                        cmp.b.consistency_pct()
+                    ))
+                    .size(12.0)
+                    .color(pal.text_secondary),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("Export HTML").size(11.5))
+                                .corner_radius(CornerRadius::same(6)),
+                        )
+                        .clicked()
+                    {
+                        export_html = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("Copy Comparison").size(11.5))
+                                .corner_radius(CornerRadius::same(6)),
+                        )
+                        .clicked()
+                    {
+                        copy_text = Some(stabil::compare::render_compare(cmp));
+                    }
+                });
             });
 
             let mut labels: Vec<&String> = cmp.causes_a.iter().chain(&cmp.causes_b).map(|(l, _)| l).collect();
@@ -173,6 +204,13 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                 for w in &cmp.warnings {
                     ui.label(egui::RichText::new(format!("Note: {w}")).size(12.0).color(pal.warning));
                 }
+            }
+            if let Some(txt) = copy_text {
+                ui.ctx().copy_text(txt);
+                app.set_banner("Comparison report copied to clipboard.".into(), false);
+            }
+            if export_html {
+                app.export_compare_html();
             }
         }
     });

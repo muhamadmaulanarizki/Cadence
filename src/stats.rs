@@ -20,6 +20,17 @@ pub struct Summary {
     pub stutters_per_min: f64,
 }
 
+impl Summary {
+    /// Rasio 1% Low terhadap Avg FPS (0–100%). Makin mendekati 100%, makin konsisten frame pacing-nya.
+    pub fn consistency_pct(&self) -> f64 {
+        if self.avg_fps <= 0.0 {
+            0.0
+        } else {
+            (self.low1_fps / self.avg_fps * 100.0).clamp(0.0, 100.0)
+        }
+    }
+}
+
 pub fn summarize(frames: &[Frame], stutter_count: usize) -> Option<Summary> {
     if frames.len() < MIN_FRAMES {
         return None;

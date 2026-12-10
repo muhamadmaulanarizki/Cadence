@@ -41,6 +41,7 @@ pub enum EndReason {
     CtrlC,
     TargetExited,
     SourceDied,
+    DurationReached,
 }
 
 impl EndReason {
@@ -49,6 +50,7 @@ impl EndReason {
             EndReason::CtrlC => "ctrl_c",
             EndReason::TargetExited => "target_exited",
             EndReason::SourceDied => "presentmon_died",
+            EndReason::DurationReached => "duration_reached",
         }
     }
 }
@@ -82,6 +84,23 @@ pub fn run_record_with_status(
     probe: &mut dyn ProcessProbe,
     stop: &AtomicBool,
     tick: Duration,
+    on_state: impl FnMut(RecordState),
+) -> Result<EndReason> {
+    run_record_with_options(process, target_fps, dir, src, sampler, clock, probe, stop, tick, None, on_state)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_record_with_options(
+    process: &str,
+    target_fps: Option<u32>,
+    dir: &SessionDir,
+    src: &mut dyn FrameSource,
+    sampler: &mut dyn Sampler,
+    clock: &dyn Clock,
+    probe: &mut dyn ProcessProbe,
+    stop: &AtomicBool,
+    tick: Duration,
+    duration_limit: Option<Duration>,
     mut on_state: impl FnMut(RecordState),
 ) -> Result<EndReason> {
     let started = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
@@ -98,6 +117,7 @@ pub fn run_record_with_status(
             gpu_name,
             ram_total_mb,
             qpc_freq: clock.qpc_freq(),
+            label: None,
         })?;
         Ok(reason)
     };
@@ -122,10 +142,14 @@ pub fn run_record_with_status(
     on_state(RecordState::Recording);
     println!("Merekam {process}. Tekan Ctrl+C untuk berhenti.");
     let mut n: u32 = 0;
+    let rec_started = Instant::now();
     let mut next_tick = Instant::now() + tick;
     let reason = loop {
         if stop.load(Ordering::SeqCst) {
             break EndReason::CtrlC;
+        }
+        if duration_limit.is_some_and(|d| rec_started.elapsed() >= d) {
+            break EndReason::DurationReached;
         }
         writer.write(&sampler.sample())?;
         n = n.wrapping_add(1);
@@ -291,5 +315,31 @@ mod tests {
         // PresentMon (--terminate_on_proc_exit) keluar lebih dulu sebelum probe berkala sempat melihat.
         let (r, _, _, _t) = run(vec![true, false], Some(1), Arc::new(AtomicBool::new(false)));
         assert_eq!(r, EndReason::TargetExited);
+    }
+
+    #[test]
+    fn stops_when_duration_limit_reached() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = SessionDir { root: tmp.path().to_path_buf() };
+        let log = Rc::new(RefCell::new(Log::default()));
+        let mut src = FakeSource { log: log.clone(), alive_for: None, polls: 0 };
+        let mut probe = ScriptProbe { script: vec![true], i: 0, log: log.clone() };
+        let r = run_record_with_options(
+            "game.exe",
+            Some(144),
+            &dir,
+            &mut src,
+            &mut FakeSampler(0.0),
+            &FakeClock,
+            &mut probe,
+            &Arc::new(AtomicBool::new(false)),
+            Duration::from_millis(2),
+            Some(Duration::from_millis(15)),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(r, EndReason::DurationReached);
+        assert!(log.borrow().stopped);
+        assert_eq!(dir.read_meta().unwrap().ended_by, "duration_reached");
     }
 }

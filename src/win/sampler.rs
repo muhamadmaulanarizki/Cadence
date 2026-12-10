@@ -42,6 +42,7 @@ pub struct WinSampler {
     cpu_time: Option<Counter>,
     perf_limit: Option<Counter>,
     page_faults: Option<Counter>,
+    disk_queue: Option<Counter>,
     gpu_3d: Option<Counter>,
     gpu: Gpu,
     sys: System,
@@ -61,6 +62,7 @@ impl WinSampler {
         let cpu_time = query.add(r"\Processor Information(*)\% Processor Time");
         let perf_limit = query.add(r"\Processor Information(_Total)\% Performance Limit");
         let page_faults = query.add(r"\Memory\Page Faults/sec");
+        let disk_queue = query.add(r"\PhysicalDisk(_Total)\Current Disk Queue Length");
         let gpu = Gpu::new();
         let gpu_3d = if !gpu.is_available() {
             query.add(r"\GPU Engine(*engtype_3D)\Utilization Percentage")
@@ -80,6 +82,7 @@ impl WinSampler {
             cpu_time,
             perf_limit,
             page_faults,
+            disk_queue,
             gpu_3d,
             gpu,
             sys,
@@ -202,6 +205,7 @@ impl Sampler for WinSampler {
             ram_used_mb,
             page_faults_ps: self.page_faults.as_ref().and_then(|c| c.value()).unwrap_or(0.0) as f32,
             top_procs: self.top_procs(),
+            disk_queue: self.disk_queue.as_ref().and_then(|c| c.value()).map(|v| v as f32),
         }
     }
 

@@ -143,7 +143,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
             ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    egui::RichText::new("Active EcoQoS:")
+                    egui::RichText::new("Active EcoQoS + Low I/O:")
                         .size(11.5)
                         .color(pal.text_muted),
                 );
@@ -152,24 +152,123 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                 }
             });
         }
+
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            let mut auto = app.auto_stabilize;
+            if ui
+                .add_enabled(
+                    app.is_admin,
+                    egui::Checkbox::new(&mut auto, "Auto-Stabilize (watches all profiles, auto-reverts on exit)"),
+                )
+                .changed()
+            {
+                app.auto_stabilize = auto;
+                app.sync_watcher();
+            }
+            if app.tray.is_some() {
+                ui.checkbox(&mut app.minimize_to_tray, "Minimize to tray on close");
+            }
+            if app.watcher.is_some() && !is_running {
+                pill_badge(ui, "Watching profiles…", pal.accent, pal.card_bg_subtle);
+            }
+        });
+    });
+
+    ui.add_space(10.0);
+
+    // Pre-Flight Gaming Health Check Card
+    card_frame(pal).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Pre-Flight System Health")
+                    .size(13.5)
+                    .strong()
+                    .color(pal.text_primary),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let checking = app.health_rx.is_some();
+                if ui
+                    .add_enabled(
+                        !checking,
+                        egui::Button::new(egui::RichText::new(if checking { "Checking…" } else { "Refresh" }).size(11.5))
+                            .corner_radius(CornerRadius::same(6)),
+                    )
+                    .clicked()
+                {
+                    app.refresh_health();
+                }
+            });
+        });
+        ui.add_space(6.0);
+        if let Some(h) = &app.health {
+            ui.horizontal_wrapped(|ui| {
+                match h.ac_online {
+                    Some(true) => pill_badge(ui, "AC Power: Plugged In", pal.success, pal.success_bg),
+                    Some(false) => pill_badge(ui, "On Battery (Plug in charger!)", pal.danger, pal.danger_bg),
+                    None => pill_badge(ui, "AC Power: Unknown", pal.text_secondary, pal.card_bg_subtle),
+                }
+                let ram_low = h.ram_avail_mb < 3072;
+                pill_badge(
+                    ui,
+                    &format!("Free RAM: {} MB / {} MB", h.ram_avail_mb, h.ram_total_mb),
+                    if ram_low { pal.warning } else { pal.text_secondary },
+                    if ram_low { pal.warning_bg } else { pal.card_bg_subtle },
+                );
+                match h.game_mode_enabled {
+                    Some(false) => pill_badge(ui, "Game Mode: Off", pal.warning, pal.warning_bg),
+                    _ => pill_badge(ui, "Game Mode: On", pal.success, pal.success_bg),
+                }
+                pill_badge(
+                    ui,
+                    &format!("Plan: {}", h.active_plan_name),
+                    pal.text_secondary,
+                    pal.card_bg_subtle,
+                );
+            });
+        } else {
+            ui.label(egui::RichText::new("Checking system health…").size(12.0).color(pal.text_muted));
+        }
     });
 
     ui.add_space(10.0);
 
     // 2. Profile Configuration Card
     card_frame(pal).show(ui, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(
                 egui::RichText::new("Profile Settings")
                     .size(14.0)
                     .strong()
                     .color(pal.text_primary),
             );
-            ui.label(
-                egui::RichText::new(format!("({})", app.profile_path.file_name().and_then(|n| n.to_str()).unwrap_or("valorant.toml")))
-                    .size(12.0)
-                    .color(pal.text_muted),
-            );
+            let current_profile_name = app
+                .profile_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("valorant.toml")
+                .to_string();
+            let mut switch_to = None;
+            ui.add_enabled_ui(!is_running, |ui| {
+                egui::ComboBox::from_id_salt("profile_picker")
+                    .selected_text(&current_profile_name)
+                    .width(150.0)
+                    .show_ui(ui, |ui| {
+                        for p in &app.available_profiles {
+                            let lbl = p.file_name().and_then(|n| n.to_str()).unwrap_or("profile.toml");
+                            let selected = app.profile_path == *p;
+                            if ui.selectable_label(selected, lbl).clicked() {
+                                switch_to = Some(p.clone());
+                            }
+                        }
+                    });
+            });
+            if let Some(p) = switch_to {
+                app.switch_profile(p);
+            }
+
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add_enabled(
@@ -181,6 +280,23 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                 {
                     app.save_profile();
                 }
+                if ui
+                    .add_enabled(
+                        !is_running,
+                        egui::Button::new(egui::RichText::new("+ New").size(11.5))
+                            .corner_radius(CornerRadius::same(7)),
+                    )
+                    .clicked()
+                {
+                    let name = app.new_profile_input.clone();
+                    app.create_profile(&name);
+                }
+                ui.add_enabled(
+                    !is_running,
+                    egui::TextEdit::singleline(&mut app.new_profile_input)
+                        .desired_width(96.0)
+                        .hint_text("new profile"),
+                );
             });
         });
 
@@ -198,10 +314,24 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                     ui.add_enabled(
                         !is_running,
                         egui::TextEdit::singleline(&mut app.game_exe)
-                            .desired_width(230.0)
+                            .desired_width(210.0)
                             .hint_text("VALORANT-Win64-Shipping.exe"),
                     );
-                    pill_badge(ui, "Game & Vanguard Never Touched", pal.success, pal.success_bg);
+                    let detecting = app.game_detect_rx.is_some();
+                    if ui
+                        .add_enabled(
+                            !is_running && !detecting,
+                            egui::Button::new(
+                                egui::RichText::new(if detecting { "Detecting…" } else { "Detect Game" }).size(11.5),
+                            )
+                            .corner_radius(CornerRadius::same(7)),
+                        )
+                        .on_hover_text("Scan Steam, Epic, Riot, Xbox, GOG, Registry, and running games")
+                        .clicked()
+                    {
+                        app.start_game_detect();
+                    }
+                    pill_badge(ui, "Game & Anti-Cheat Never Touched", pal.success, pal.success_bg);
                 });
                 ui.end_row();
 
@@ -256,6 +386,154 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                 });
                 ui.end_row();
             });
+
+        if app.show_game_detect_panel {
+            ui.add_space(8.0);
+            egui::Frame::new()
+                .fill(pal.card_bg_subtle)
+                .stroke(Stroke::new(1.0_f32, pal.border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Detected Games")
+                                .size(12.5)
+                                .strong()
+                                .color(pal.text_primary),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.game_filter_input)
+                                .desired_width(150.0)
+                                .hint_text("Filter games…"),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(egui::Button::new(egui::RichText::new("Close").size(11.5)).corner_radius(CornerRadius::same(6)))
+                                .clicked()
+                            {
+                                app.show_game_detect_panel = false;
+                            }
+                            let detecting = app.game_detect_rx.is_some();
+                            if ui
+                                .add_enabled(
+                                    !detecting,
+                                    egui::Button::new(egui::RichText::new("Rescan").size(11.5))
+                                        .corner_radius(CornerRadius::same(6)),
+                                )
+                                .clicked()
+                            {
+                                app.start_game_detect();
+                            }
+                        });
+                    });
+
+                    ui.add_space(6.0);
+                    if app.game_detect_rx.is_some() {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                egui::RichText::new("Scanning installed launchers & running games…")
+                                    .size(12.0)
+                                    .color(pal.text_secondary),
+                            );
+                        });
+                    } else if app.detected_games.is_empty() {
+                        ui.label(
+                            egui::RichText::new("No games detected automatically. Try launching the game first or enter its .exe manually.")
+                                .size(12.0)
+                                .color(pal.text_muted),
+                        );
+                    } else {
+                        let filter = app.game_filter_input.trim().to_ascii_lowercase();
+                        let mut chosen: Option<(String, String, bool)> = None;
+                        egui::ScrollArea::vertical()
+                            .id_salt("detected_games_scroll")
+                            .max_height(190.0)
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 5.0;
+                                for g in &app.detected_games {
+                                    if !filter.is_empty()
+                                        && !g.display_name.to_ascii_lowercase().contains(&filter)
+                                        && !g.exe_name.to_ascii_lowercase().contains(&filter)
+                                    {
+                                        continue;
+                                    }
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(&g.display_name)
+                                                .size(12.0)
+                                                .strong()
+                                                .color(pal.text_primary),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(format!("({})", g.exe_name))
+                                                .size(11.0)
+                                                .color(pal.text_muted),
+                                        );
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.add_enabled_ui(!is_running, |ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(egui::RichText::new("+ Profile").size(11.0))
+                                                            .corner_radius(CornerRadius::same(6)),
+                                                    )
+                                                    .on_hover_text("Create a dedicated .toml profile for this game")
+                                                    .clicked()
+                                                {
+                                                    chosen = Some((g.display_name.clone(), g.exe_name.clone(), true));
+                                                }
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(egui::RichText::new("Select").size(11.0))
+                                                            .corner_radius(CornerRadius::same(6)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    chosen = Some((g.display_name.clone(), g.exe_name.clone(), false));
+                                                }
+                                            });
+                                            if g.is_running {
+                                                pill_badge(ui, "Running", pal.success, pal.success_bg);
+                                            }
+                                            if g.source != stabil::game_detect::GameSource::Running {
+                                                pill_badge(
+                                                    ui,
+                                                    g.source.label(),
+                                                    pal.text_secondary,
+                                                    pal.card_bg,
+                                                );
+                                            }
+                                        });
+                                    });
+                                }
+                            });
+                        if let Some((dname, exe, mk_prof)) = chosen {
+                            app.select_detected_game(&dname, &exe, mk_prof);
+                        }
+                    }
+                    if app.game_detect_rx.is_none() {
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Custom Folder:").size(11.5).color(pal.text_secondary));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut app.custom_game_dir)
+                                    .desired_width(210.0)
+                                    .hint_text(r"e.g. D:\Games"),
+                            );
+                            if ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new("Scan Folder").size(11.5))
+                                        .corner_radius(CornerRadius::same(6)),
+                                )
+                                .clicked()
+                            {
+                                app.start_custom_folder_scan();
+                            }
+                        });
+                    }
+                });
+        }
 
         ui.add_space(12.0);
         let is_scanning = app.scan_rx.is_some();
@@ -474,4 +752,30 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
             });
         });
     });
+
+    if !app.activity_lines.is_empty() {
+        ui.add_space(10.0);
+        card_frame(pal).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("Recent Activity (stabilize.log)")
+                        .size(13.0)
+                        .strong()
+                        .color(pal.text_primary),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(egui::Button::new(egui::RichText::new("Refresh").size(11.0)).corner_radius(CornerRadius::same(6)))
+                        .clicked()
+                    {
+                        app.refresh_activity_log();
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            for line in &app.activity_lines {
+                ui.label(egui::RichText::new(line).size(11.0).monospace().color(pal.text_secondary));
+            }
+        });
+    }
 }

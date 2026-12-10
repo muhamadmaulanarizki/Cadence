@@ -3,6 +3,7 @@ use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Vec2}
 
 pub struct TitlebarActions {
     pub close_requested: bool,
+    pub hide_to_tray: bool,
     pub toggle_theme: bool,
     pub relaunch_admin: bool,
 }
@@ -14,12 +15,14 @@ pub fn draw_titlebar(
     pal: Palette,
     theme: ThemeMode,
     is_admin: bool,
+    has_tray: bool,
     status_label: &str,
     status_fg: Color32,
     status_bg: Color32,
 ) -> TitlebarActions {
     let mut actions = TitlebarActions {
         close_requested: false,
+        hide_to_tray: false,
         toggle_theme: false,
         relaunch_admin: false,
     };
@@ -126,13 +129,24 @@ pub fn draw_titlebar(
         });
     });
 
-    // Right controls: Admin badge / Relaunch + Theme toggle
+    // Right controls: Admin badge / Relaunch + Theme toggle + Tray
     let right_rect = Rect::from_min_max(
-        Pos2::new(rect.right() - 220.0, rect.top()),
+        Pos2::new(rect.right() - 270.0, rect.top()),
         Pos2::new(rect.right() - 14.0, rect.bottom()),
     );
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(right_rect), |ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if has_tray
+                && ui
+                    .add(
+                        egui::Button::new(egui::RichText::new("Tray").size(11.5))
+                            .corner_radius(CornerRadius::same(6)),
+                    )
+                    .on_hover_text("Hide Cadence to the Windows System Tray")
+                    .clicked()
+            {
+                actions.hide_to_tray = true;
+            }
             let theme_lbl = match theme {
                 ThemeMode::Dark => "Light",
                 ThemeMode::Light => "Dark",

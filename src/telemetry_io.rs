@@ -55,6 +55,7 @@ mod tests {
             ram_used_mb: 9000,
             page_faults_ps: 120.0,
             top_procs: "discord.exe:6.0;chrome.exe:2.5".into(),
+            disk_queue: Some(0.4),
         };
         let empty_gpu = TelemetrySample { t_s: 12.5, gpu_clock_mhz: None, gpu_temp_c: None, gpu_power_w: None,
             gpu_util_pct: None, gpu_throttle_bits: None, cpu_perf_limit_pct: None, ac_online: None, ..full.clone() };
@@ -63,5 +64,18 @@ mod tests {
         w.write(&empty_gpu).unwrap();
         drop(w);
         assert_eq!(read_telemetry(&p).unwrap(), vec![full, empty_gpu]);
+    }
+
+    #[test]
+    fn reads_legacy_17_col_csv_without_disk_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("legacy.csv");
+        let csv = "t_s,cpu_p_load_pct,cpu_e_load_pct,cpu_p_mhz_avg,cpu_p_limit_mhz_min,cpu_max_mhz,cpu_perf_limit_pct,gpu_clock_mhz,gpu_temp_c,gpu_power_w,gpu_util_pct,gpu_throttle_bits,ac_online,power_plan,ram_used_mb,page_faults_ps,top_procs\n\
+                   10.0,25.0,5.0,4500,4900,4900,100.0,2000,65,80.0,70,0,true,Balanced,8000,100.0,discord.exe:2.0\n";
+        std::fs::write(&p, csv).unwrap();
+        let rows = read_telemetry(&p).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].disk_queue, None);
+        assert_eq!(rows[0].cpu_p_mhz_avg, 4500);
     }
 }

@@ -10,6 +10,7 @@ pub const DISCORD_PCT: f32 = 5.0;
 pub const BOUND_RATIO: f64 = 0.9;
 pub const PAGE_FAULTS_HIGH: f32 = 5000.0;
 pub const RAM_HIGH_PCT: f64 = 92.0;
+pub const DISK_QUEUE_HIGH: f32 = 2.0;
 
 // Bit alasan throttle NVML (nvmlClocksEventReason*).
 pub const NV_SW_POWER_CAP: u64 = 0x04;
@@ -77,6 +78,9 @@ pub fn classify_with_ram(
     }) {
         causes.push(Cause::MemoryPressure);
     }
+    if near.iter().any(|s| s.disk_queue.is_some_and(|q| q >= DISK_QUEUE_HIGH)) {
+        causes.push(Cause::DiskIo);
+    }
 
     if causes.is_empty() {
         let f_start = frames.partition_point(|f| f.t_s < ev.start_s);
@@ -95,6 +99,31 @@ pub fn classify_with_ram(
         causes.push(Cause::Unknown);
     }
     causes
+}
+
+/// Saran aksi singkat berdasarkan label penyebab stutter.
+pub fn recommendation(label: &str) -> &'static str {
+    if label == "CPU_THERMAL" {
+        "Perbaiki pendinginan laptop / bersihkan kipas / aktifkan mode Performance."
+    } else if label == "GPU_THERMAL" {
+        "Suhu GPU tinggi; bersihkan ventilasi atau turunkan batas grafis."
+    } else if label == "GPU_POWER" {
+        "GPU menyentuh batas daya; pastikan charger tercolok dan Power Plan di High/Ultimate."
+    } else if label == "ON_BATTERY" {
+        "Laptop berjalan di baterai; colokkan charger untuk performa penuh."
+    } else if label.starts_with("BACKGROUND_PROC ") {
+        "Tambahkan proses ini ke daftar demote EcoQoS atau matikan hardware acceleration / overlay-nya."
+    } else if label == "MEMORY_PRESSURE" {
+        "RAM hampir penuh atau paging tinggi; tutup aplikasi berat (browser/IDE) sebelum bermain."
+    } else if label == "DISK_IO" {
+        "Antrean disk tinggi saat stutter; jeda download/update/backup atau demote aplikasi sync."
+    } else if label == "GPU_BOUND" {
+        "GPU mencapai batas kapasitas; turunkan resolusi render atau kualitas bayangan/efek."
+    } else if label == "CPU_BOUND" {
+        "Beban CPU frame penuh; kurangi efek CPU-heavy atau batasi FPS agar frame pacing rata."
+    } else {
+        "Tidak ada bottleneck telemetri langsung (kemungkinan shader compilation atau spike jaringan)."
+    }
 }
 
 #[cfg(test)]
@@ -230,5 +259,11 @@ mod tests {
 
         let t2 = [sample(10.0, |s| s.ram_used_mb = 15_500)];
         assert_eq!(classify_with_ram(&ev(), &[], &t2, GAME, 16_000), vec![Cause::MemoryPressure]);
+    }
+
+    #[test]
+    fn disk_io_cause() {
+        let t = [sample(10.0, |s| s.disk_queue = Some(3.2))];
+        assert_eq!(classify(&ev(), &[], &t, GAME), vec![Cause::DiskIo]);
     }
 }

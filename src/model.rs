@@ -34,6 +34,8 @@ pub struct TelemetrySample {
     pub ram_used_mb: u64,
     pub page_faults_ps: f32,
     pub top_procs: String,
+    #[serde(default)]
+    pub disk_queue: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -52,6 +54,7 @@ pub enum Cause {
     OnBattery,
     BackgroundProc(String),
     MemoryPressure,
+    DiskIo,
     CpuBound,
     GpuBound,
     Unknown,
@@ -66,6 +69,7 @@ impl Cause {
             Cause::OnBattery => "ON_BATTERY".into(),
             Cause::BackgroundProc(name) => format!("BACKGROUND_PROC {name}"),
             Cause::MemoryPressure => "MEMORY_PRESSURE".into(),
+            Cause::DiskIo => "DISK_IO".into(),
             Cause::CpuBound => "CPU_BOUND".into(),
             Cause::GpuBound => "GPU_BOUND".into(),
             Cause::Unknown => "UNKNOWN".into(),
@@ -85,6 +89,8 @@ pub struct SessionMeta {
     pub gpu_name: Option<String>,
     pub ram_total_mb: u64,
     pub qpc_freq: f64,
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 #[cfg(test)]
@@ -103,6 +109,7 @@ mod tests {
         assert_eq!(Cause::OnBattery.label(), "ON_BATTERY");
         assert_eq!(Cause::CpuBound.label(), "CPU_BOUND");
         assert_eq!(Cause::MemoryPressure.label(), "MEMORY_PRESSURE");
+        assert_eq!(Cause::DiskIo.label(), "DISK_IO");
         assert_eq!(Cause::GpuBound.label(), "GPU_BOUND");
         assert_eq!(Cause::Unknown.label(), "UNKNOWN");
     }

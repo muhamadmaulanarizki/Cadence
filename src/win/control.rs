@@ -20,6 +20,23 @@ use windows::Win32::System::Threading::{
 #[cfg_attr(windows, link(name = "ntdll"))]
 extern "system" {
     fn NtSetTimerResolution(desired: u32, set: u8, current: *mut u32) -> i32;
+    fn NtSetInformationProcess(
+        process_handle: HANDLE,
+        process_information_class: u32,
+        process_information: *const core::ffi::c_void,
+        process_information_length: u32,
+    ) -> i32;
+}
+
+const PROCESS_IO_PRIORITY: u32 = 33;
+const IO_PRIORITY_VERY_LOW: u32 = 0;
+const IO_PRIORITY_NORMAL: u32 = 2;
+const MEMORY_PRIORITY_LOW: u32 = 2;
+const MEMORY_PRIORITY_NORMAL: u32 = 5;
+
+#[repr(C)]
+struct MemoryPriorityInfo {
+    memory_priority: u32,
 }
 
 /// Handle proses yang otomatis ditutup.
@@ -98,6 +115,27 @@ impl SystemControl for WinControl {
                 &state as *const _ as *const core::ffi::c_void,
                 std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
             )?
+        };
+        // Best-effort turunkan / pulihkan Memory Priority & I/O Priority agar tidak mengganggu asset streaming game.
+        let mem_info = MemoryPriorityInfo {
+            memory_priority: if on { MEMORY_PRIORITY_LOW } else { MEMORY_PRIORITY_NORMAL },
+        };
+        let _ = unsafe {
+            SetProcessInformation(
+                p.0,
+                windows::Win32::System::Threading::ProcessMemoryPriority,
+                &mem_info as *const _ as *const core::ffi::c_void,
+                std::mem::size_of::<MemoryPriorityInfo>() as u32,
+            )
+        };
+        let io_prio = if on { IO_PRIORITY_VERY_LOW } else { IO_PRIORITY_NORMAL };
+        let _ = unsafe {
+            NtSetInformationProcess(
+                p.0,
+                PROCESS_IO_PRIORITY,
+                &io_prio as *const u32 as *const core::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            )
         };
         Ok(())
     }

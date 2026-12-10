@@ -5,7 +5,7 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Power::{GetSystemPowerStatus, PowerGetActiveScheme, PowerReadFriendlyName, SYSTEM_POWER_STATUS};
-use windows::Win32::System::Registry::HKEY;
+use windows::Win32::System::Registry::{RegGetValueW, HKEY, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -99,6 +99,57 @@ pub fn memory_mb() -> (u64, u64) {
         return (0, 0);
     }
     ((m.ullTotalPhys - m.ullAvailPhys) / 1_048_576, m.ullTotalPhys / 1_048_576)
+}
+
+#[derive(Debug, Clone)]
+pub struct HealthSnapshot {
+    pub ac_online: Option<bool>,
+    pub ram_used_mb: u64,
+    pub ram_total_mb: u64,
+    pub ram_avail_mb: u64,
+    pub game_mode_enabled: Option<bool>,
+    pub active_plan_name: String,
+}
+
+/// Baca status Windows Game Mode (`HKCU\Software\Microsoft\GameBar\AutoGameModeEnabled`).
+/// Di Windows 11, nilai tidak ada umumnya berarti aktif secara default (`None`).
+pub fn game_mode_enabled() -> Option<bool> {
+    let subkey: Vec<u16> = "Software\\Microsoft\\GameBar\0".encode_utf16().collect();
+    let val_name: Vec<u16> = "AutoGameModeEnabled\0".encode_utf16().collect();
+    let mut data: u32 = 0;
+    let mut size: u32 = std::mem::size_of::<u32>() as u32;
+    let st = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            windows::core::PCWSTR(subkey.as_ptr()),
+            windows::core::PCWSTR(val_name.as_ptr()),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut data as *mut u32 as *mut core::ffi::c_void),
+            Some(&mut size),
+        )
+    };
+    if st.is_ok() {
+        Some(data != 0)
+    } else {
+        None
+    }
+}
+
+pub fn health_snapshot() -> HealthSnapshot {
+    let (ram_used_mb, ram_total_mb) = memory_mb();
+    let ram_avail_mb = ram_total_mb.saturating_sub(ram_used_mb);
+    let active_plan_name = active_plan_guid()
+        .map(|g| plan_name(&g))
+        .unwrap_or_else(|| "Unknown".to_string());
+    HealthSnapshot {
+        ac_online: ac_online(),
+        ram_used_mb,
+        ram_total_mb,
+        ram_avail_mb,
+        game_mode_enabled: game_mode_enabled(),
+        active_plan_name,
+    }
 }
 
 /// Enumerate installed Windows power plans as `(guid_lowercase, friendly_name, is_active)`.

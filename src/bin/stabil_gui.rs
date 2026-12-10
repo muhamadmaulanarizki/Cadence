@@ -23,6 +23,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Cadence",
         options,
-        Box::new(|_cc| Ok(Box::new(gui::app::StabilApp::new()))),
+        Box::new(|cc| Ok(Box::new(gui::app::StabilApp::new(&cc.egui_ctx)))),
     )
 }

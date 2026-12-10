@@ -6,6 +6,7 @@ pub mod apply;
 pub mod applylog;
 pub mod causes;
 pub mod compare;
+pub mod game_detect;
 pub mod model;
 pub mod presentmon_csv;
 #[cfg_attr(not(any(windows, feature = "wincheck")), allow(dead_code))]

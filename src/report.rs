@@ -19,6 +19,12 @@ pub struct ReportData {
     pub meta: SessionMeta,
     /// (detik sejak frame pertama, frame ms), sudah di-downsample.
     pub frame_series: Vec<(f64, f64)>,
+    /// (detik sejak frame pertama, CPU P-core load %)
+    pub cpu_series: Vec<(f64, f64)>,
+    /// (detik sejak frame pertama, GPU utilization %)
+    pub gpu_series: Vec<(f64, f64)>,
+    pub p99_frame_ms: f64,
+    pub worst_frame_ms: f64,
     pub t0: f64,
     /// Status AC mayoritas sampel telemetri (None kalau tidak diketahui).
     pub ac_majority: Option<bool>,
@@ -63,12 +69,34 @@ pub fn build(dir: &SessionDir) -> Result<ReportData> {
 
     let t0 = frames.first().map(|f| f.t_s).unwrap_or(0.0);
     let series: Vec<(f64, f64)> = frames.iter().map(|f| (f.t_s - t0, f.frame_ms)).collect();
+    let cpu_raw: Vec<(f64, f64)> = telem
+        .iter()
+        .filter(|s| s.t_s >= t0)
+        .map(|s| (s.t_s - t0, s.cpu_p_load_pct as f64))
+        .collect();
+    let gpu_raw: Vec<(f64, f64)> = telem
+        .iter()
+        .filter(|s| s.t_s >= t0)
+        .filter_map(|s| s.gpu_util_pct.map(|u| (s.t_s - t0, u as f64)))
+        .collect();
+    let (p99_frame_ms, worst_frame_ms) = if frames.is_empty() {
+        (0.0, 0.0)
+    } else {
+        let mut ms: Vec<f64> = frames.iter().map(|f| f.frame_ms).collect();
+        ms.sort_by(|a, b| a.total_cmp(b));
+        let idx99 = ((ms.len() as f64 * 0.99).floor() as usize).min(ms.len() - 1);
+        (ms[idx99], *ms.last().unwrap())
+    };
     Ok(ReportData {
         summary: summarize(&frames, events.len()),
         events,
         cause_counts: counts,
         meta,
         frame_series: downsample_max(&series, MAX_SERIES_POINTS),
+        cpu_series: downsample_max(&cpu_raw, 1000),
+        gpu_series: downsample_max(&gpu_raw, 1000),
+        p99_frame_ms,
+        worst_frame_ms,
         t0,
         ac_majority: ac_majority(&telem),
     })
@@ -194,6 +222,35 @@ pub fn render_html(r: &ReportData) -> String {
     let pts: Vec<String> = r.frame_series.iter().map(|&(t, ms)| format!("{:.1},{:.1}", x(t), y(ms))).collect();
     svg += &format!(r##"<polyline fill="none" stroke="#4cc38a" stroke-width="1.2" points="{}"/></svg>"##, pts.join(" "));
 
+    let telem_svg = if !r.cpu_series.is_empty() || !r.gpu_series.is_empty() {
+        const TH: f64 = 130.0;
+        let t_plot_h = TH - PAD_B - 10.0;
+        let ty = |pct: f64| 10.0 + t_plot_h - (pct.clamp(0.0, 100.0) / 100.0) * t_plot_h;
+        let mut s2 = format!(
+            r##"<h2>Korelasi Telemetri CPU &amp; GPU (%)</h2><svg viewBox="0 0 {W} {TH}" width="100%" style="background:#111216;border:1px solid #27272d;border-radius:10px">"##
+        );
+        for pct in [50.0, 100.0] {
+            let gy = ty(pct);
+            s2 += &format!(
+                r##"<line x1="{PAD_L}" x2="{:.1}" y1="{gy:.1}" y2="{gy:.1}" stroke="#22232a" stroke-width="1"/>
+<text x="6" y="{:.1}" fill="#8e8e98" font-size="11" font-family="system-ui,sans-serif">{pct:.0}%</text>"##,
+                W - 12.0,
+                gy + 4.0
+            );
+        }
+        if !r.cpu_series.is_empty() {
+            let cpts: Vec<String> = r.cpu_series.iter().map(|&(t, v)| format!("{:.1},{:.1}", x(t), ty(v))).collect();
+            s2 += &format!(r##"<polyline fill="none" stroke="#0a84ff" stroke-width="1.4" points="{}"/>"##, cpts.join(" "));
+        }
+        if !r.gpu_series.is_empty() {
+            let gpts: Vec<String> = r.gpu_series.iter().map(|&(t, v)| format!("{:.1},{:.1}", x(t), ty(v))).collect();
+            s2 += &format!(r##"<polyline fill="none" stroke="#ffd60a" stroke-width="1.4" points="{}"/>"##, gpts.join(" "));
+        }
+        s2 + r##"</svg><div class="sub">Biru = CPU P-Core % • Kuning = GPU %</div>"##
+    } else {
+        String::new()
+    };
+
     let kpi_html = if let Some(s) = &r.summary {
         format!(
             r#"<div class="kpis">
@@ -251,9 +308,48 @@ th,td{{text-align:left;padding:8px 12px;border-bottom:1px solid #22232a}}th{{col
 pre{{background:#141418;border:1px solid #26262c;border-radius:8px;padding:14px;font-size:13px;line-height:1.45;overflow-x:auto}}</style>
 </head><body><h1>Cadence Frame-Time Report — {}</h1>
 <div class="sub">Garis hijau = frame time (ms) • Garis biru putus-putus = target FPS • Garis merah = stutter</div>
-{kpi_html}{svg}{table_html}<h2>Ringkasan Teks</h2><pre>{body}</pre></body></html>"#,
+{kpi_html}{svg}{telem_svg}{table_html}<h2>Ringkasan Teks</h2><pre>{body}</pre></body></html>"#,
         esc(&r.meta.process), esc(&r.meta.process)
     )
+}
+
+pub fn render_markdown(r: &ReportData) -> String {
+    let label = r
+        .meta
+        .label
+        .as_deref()
+        .map(|l| format!(" [{l}]"))
+        .unwrap_or_default();
+    let mut out = format!("### Cadence Report — {}{label}\n", r.meta.process);
+    out += &format!(
+        "- System: {} ({}P+{}E), GPU: {}, RAM: {} MB\n",
+        r.meta.cpu_name,
+        r.meta.p_cores,
+        r.meta.e_cores,
+        r.meta.gpu_name.as_deref().unwrap_or("-"),
+        r.meta.ram_total_mb
+    );
+    if let Some(s) = &r.summary {
+        out += &format!(
+            "- Duration: {} ({} frames) | Avg: **{:.1} FPS** | 1% Low: **{:.1} FPS** | 0.1% Low: **{:.1} FPS** | Consistency: **{:.0}%** | P99: **{:.1} ms** | Stutters/min: **{:.2}** ({} events)\n",
+            mmss(s.duration_s),
+            s.frames,
+            s.avg_fps,
+            s.low1_fps,
+            s.low01_fps,
+            s.consistency_pct(),
+            r.p99_frame_ms,
+            s.stutters_per_min,
+            r.events.len()
+        );
+    }
+    if !r.cause_counts.is_empty() {
+        out += "- Top Causes: ";
+        let items: Vec<String> = r.cause_counts.iter().take(5).map(|(l, n)| format!("`{l}` ({n})")).collect();
+        out += &items.join(", ");
+        out.push('\n');
+    }
+    out
 }
 
 /// Downsample ke maksimal `max_points` dengan mengambil nilai maksimum per bucket agar spike tetap terlihat.
@@ -301,6 +397,7 @@ mod tests {
             gpu_name: Some("RTX 4050 Laptop".into()),
             ram_total_mb: 20480,
             qpc_freq: FREQ,
+            label: None,
         })
         .unwrap();
         s
