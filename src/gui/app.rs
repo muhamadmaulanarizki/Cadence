@@ -53,6 +53,7 @@ pub struct StabilApp {
     pub auto_started: bool,
     pub auto_seen_game: bool,
     pub minimize_to_tray: bool,
+    pub main_hwnd: isize,
     pub watcher: Option<GameWatcher>,
     pub tray: Option<win::tray::TrayIcon>,
     pub activity_lines: Vec<String>,
@@ -167,6 +168,7 @@ impl StabilApp {
             auto_started: false,
             auto_seen_game: false,
             minimize_to_tray: false,
+            main_hwnd: 0,
             watcher: None,
             tray,
             activity_lines: Vec::new(),
@@ -905,11 +907,21 @@ impl eframe::App for StabilApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.main_hwnd == 0 {
+            let hwnd = win::tray::find_current_thread_window("Cadence");
+            if hwnd != 0 {
+                self.main_hwnd = hwnd;
+                if let Some(tray) = &self.tray {
+                    tray.set_app_hwnd(hwnd);
+                }
+            }
+        }
         self.poll_workers();
         if let Some(tray) = &self.tray {
             for cmd in tray.poll() {
                 match cmd {
                     win::tray::TrayCommand::Show => {
+                        win::tray::show_window(self.main_hwnd);
                         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
@@ -975,11 +987,19 @@ impl eframe::App for StabilApp {
                     self.relaunch_as_admin();
                 }
                 if tb.hide_to_tray {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    if self.main_hwnd != 0 {
+                        win::tray::hide_window(self.main_hwnd);
+                    } else {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    }
                 }
                 if tb.close_requested {
                     if self.minimize_to_tray && self.tray.is_some() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                        if self.main_hwnd != 0 {
+                            win::tray::hide_window(self.main_hwnd);
+                        } else {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                        }
                     } else {
                         self.shutdown_workers();
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);

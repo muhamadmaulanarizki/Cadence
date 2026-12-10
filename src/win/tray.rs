@@ -1,19 +1,22 @@
 //! Native Windows System Tray icon (`Shell_NotifyIconW`) running on a dedicated message thread.
 
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{BOOL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, GetWindowLongPtrW, LoadIconW, PostMessageW,
-    PostQuitMessage, RegisterClassW, SetForegroundWindow, SetWindowLongPtrW, TrackPopupMenu,
-    TranslateMessage, GWLP_USERDATA, HWND_MESSAGE, IDI_APPLICATION, MF_STRING, MSG, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
+    DispatchMessageW, EnumThreadWindows, GetCursorPos, GetMessageW, GetWindowLongPtrW,
+    GetWindowTextW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
+    SetWindowLongPtrW, ShowWindow, TrackPopupMenu, TranslateMessage, GWLP_USERDATA, HWND_MESSAGE,
+    IDI_APPLICATION, MF_STRING, MSG, SW_HIDE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
     WM_USER, WNDCLASSW,
 };
 
@@ -29,19 +32,68 @@ pub enum TrayCommand {
 
 struct TrayState {
     tx: mpsc::Sender<TrayCommand>,
+    app_hwnd: Arc<AtomicIsize>,
     wake: Box<dyn Fn() + Send>,
 }
 
 pub struct TrayIcon {
     hwnd: isize,
+    app_hwnd: Arc<AtomicIsize>,
     thread: Option<JoinHandle<()>>,
     rx: mpsc::Receiver<TrayCommand>,
+}
+
+/// Find the Cadence top-level window on the current UI thread.
+pub fn find_current_thread_window(title: &str) -> isize {
+    struct Search<'a> {
+        title: &'a str,
+        found: isize,
+    }
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(lparam.0 as *mut Search<'_>) };
+        let mut buf = [0u16; 128];
+        let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
+        if len > 0 {
+            let text = String::from_utf16_lossy(&buf[..len as usize]);
+            if text == search.title {
+                search.found = hwnd.0 as isize;
+                return BOOL(0);
+            }
+        }
+        BOOL(1)
+    }
+    let mut s = Search { title, found: 0 };
+    let tid = unsafe { GetCurrentThreadId() };
+    let _ = unsafe { EnumThreadWindows(tid, Some(enum_cb), LPARAM(&mut s as *mut Search<'_> as isize)) };
+    s.found
+}
+
+pub fn hide_window(hwnd_raw: isize) {
+    if hwnd_raw != 0 {
+        let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+pub fn show_window(hwnd_raw: isize) {
+    if hwnd_raw != 0 {
+        let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
 }
 
 impl TrayIcon {
     pub fn start(wake: impl Fn() + Send + 'static) -> Option<Self> {
         let (tx, rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel::<Option<isize>>();
+        let app_hwnd = Arc::new(AtomicIsize::new(0));
+        let app_hwnd_bg = app_hwnd.clone();
         let thread = std::thread::spawn(move || {
             let class_name: Vec<u16> = "CadenceTrayClass\0".encode_utf16().collect();
             let hinst: HINSTANCE = unsafe { GetModuleHandleW(None).unwrap_or_default() }.into();
@@ -77,6 +129,7 @@ impl TrayIcon {
 
             let state = Box::new(TrayState {
                 tx,
+                app_hwnd: app_hwnd_bg,
                 wake: Box::new(wake),
             });
             let state_ptr = Box::into_raw(state);
@@ -122,6 +175,7 @@ impl TrayIcon {
         match ready_rx.recv() {
             Ok(Some(hwnd)) => Some(Self {
                 hwnd,
+                app_hwnd,
                 thread: Some(thread),
                 rx,
             }),
@@ -129,6 +183,12 @@ impl TrayIcon {
                 let _ = thread.join();
                 None
             }
+        }
+    }
+
+    pub fn set_app_hwnd(&self, hwnd: isize) {
+        if hwnd != 0 {
+            self.app_hwnd.store(hwnd, Ordering::SeqCst);
         }
     }
 
@@ -168,6 +228,7 @@ unsafe extern "system" fn tray_wnd_proc(
             if event == WM_LBUTTONUP || event == WM_LBUTTONDBLCLK {
                 if !ptr.is_null() {
                     let state = unsafe { &*ptr };
+                    show_window(state.app_hwnd.load(Ordering::SeqCst));
                     let _ = state.tx.send(TrayCommand::Show);
                     (state.wake)();
                 }
@@ -190,6 +251,7 @@ unsafe extern "system" fn tray_wnd_proc(
                             hwnd,
                             None,
                         );
+                        let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
                         let _ = DestroyMenu(menu);
                     }
                 }
@@ -200,11 +262,19 @@ unsafe extern "system" fn tray_wnd_proc(
             let id = wparam.0 & 0xFFFF;
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
+                let target_hwnd = state.app_hwnd.load(Ordering::SeqCst);
                 if id == IDM_SHOW {
+                    show_window(target_hwnd);
                     let _ = state.tx.send(TrayCommand::Show);
                     (state.wake)();
                 } else if id == IDM_QUIT {
                     let _ = state.tx.send(TrayCommand::Quit);
+                    if target_hwnd != 0 {
+                        let h = HWND(target_hwnd as *mut core::ffi::c_void);
+                        unsafe {
+                            let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
+                        }
+                    }
                     (state.wake)();
                 }
             }
