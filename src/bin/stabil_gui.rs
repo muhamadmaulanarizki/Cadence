@@ -6,6 +6,12 @@ mod gui;
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
+    let is_relaunch = std::env::args().any(|a| a == "--relaunch");
+    let Some(single_instance) = stabil::win::tray::acquire_single_instance(is_relaunch) else {
+        stabil::win::tray::signal_existing_instance();
+        return Ok(());
+    };
+
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/cadence.png"))
         .expect("Failed to load embedded Cadence icon");
 
@@ -20,9 +26,10 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
+    let mut guard = Some(single_instance);
     eframe::run_native(
         "Cadence",
         options,
-        Box::new(|cc| Ok(Box::new(gui::app::StabilApp::new(&cc.egui_ctx)))),
+        Box::new(move |cc| Ok(Box::new(gui::app::StabilApp::new(&cc.egui_ctx, guard.take())))),
     )
 }

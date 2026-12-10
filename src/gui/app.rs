@@ -56,6 +56,7 @@ pub struct StabilApp {
     pub main_hwnd: isize,
     pub watcher: Option<GameWatcher>,
     pub tray: Option<win::tray::TrayIcon>,
+    pub single_instance: Option<win::tray::SingleInstance>,
     pub activity_lines: Vec<String>,
 
     // Pre-Flight Health Check
@@ -99,7 +100,7 @@ pub struct StabilApp {
 }
 
 impl StabilApp {
-    pub fn new(ctx: &egui::Context) -> Self {
+    pub fn new(ctx: &egui::Context, single_instance: Option<win::tray::SingleInstance>) -> Self {
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("Cadence.exe"));
         let exe_dir = exe.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
         let state_path = exe_dir.join("state.json");
@@ -171,6 +172,7 @@ impl StabilApp {
             main_hwnd: 0,
             watcher: None,
             tray,
+            single_instance,
             activity_lines: Vec::new(),
             health: None,
             health_rx: None,
@@ -463,9 +465,12 @@ impl StabilApp {
     }
 
     pub fn relaunch_as_admin(&mut self) {
+        self.single_instance = None;
         if win::system::relaunch_as_admin() {
+            self.shutdown_workers();
             std::process::exit(0);
         } else {
+            self.single_instance = win::tray::acquire_single_instance(false);
             self.set_banner("Elevation cancelled or failed.".into(), true);
         }
     }

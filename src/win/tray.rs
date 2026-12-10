@@ -1,28 +1,33 @@
 //! Native Windows System Tray icon (`Shell_NotifyIconW`) running on a dedicated message thread.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{BOOL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, BOOL, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE,
+    HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, EnumThreadWindows, GetCursorPos, GetMessageW, GetWindowLongPtrW,
-    GetWindowTextW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
-    SetWindowLongPtrW, ShowWindow, TrackPopupMenu, TranslateMessage, GWLP_USERDATA, HWND_MESSAGE,
-    IDI_APPLICATION, MF_STRING, MSG, SW_HIDE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
-    WM_USER, WNDCLASSW,
+    DispatchMessageW, EnumThreadWindows, GetCursorPos, GetMessageW, GetWindow, GetWindowLongPtrW,
+    GetWindowRect, KillTimer, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow, TrackPopupMenu, TranslateMessage,
+    GWLP_USERDATA, GW_OWNER, HWND_MESSAGE, IDI_APPLICATION, MF_STRING, MSG, SW_HIDE, SW_RESTORE,
+    SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK,
+    WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSW,
 };
 
 const WM_TRAYICON: u32 = WM_USER + 42;
 const IDM_SHOW: usize = 1001;
 const IDM_QUIT: usize = 1002;
+const TIMER_WAKE_CHECK: usize = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayCommand {
@@ -43,29 +48,83 @@ pub struct TrayIcon {
     rx: mpsc::Receiver<TrayCommand>,
 }
 
-/// Find the Cadence top-level window on the current UI thread.
-pub fn find_current_thread_window(title: &str) -> isize {
-    struct Search<'a> {
-        title: &'a str,
-        found: isize,
+/// Guard holding a Windows named mutex so only one `Cadence.exe` instance runs at a time.
+pub struct SingleInstance(HANDLE);
+
+impl Drop for SingleInstance {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
     }
+}
+
+pub fn wake_flag_path() -> PathBuf {
+    std::env::temp_dir().join("cadence_wake.flag")
+}
+
+/// Try to acquire the single-instance mutex. If `wait_for_relaunch` is true (during UAC relaunch),
+/// wait briefly for the previous process to exit before giving up.
+pub fn acquire_single_instance(wait_for_relaunch: bool) -> Option<SingleInstance> {
+    let name: Vec<u16> = "Local\\CadenceAppSingleInstance\0".encode_utf16().collect();
+    let attempts = if wait_for_relaunch { 25 } else { 1 };
+    for i in 0..attempts {
+        let h = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) };
+        match h {
+            Ok(handle) => {
+                let err = unsafe { GetLastError() };
+                if err == ERROR_ALREADY_EXISTS {
+                    unsafe {
+                        let _ = CloseHandle(handle);
+                    }
+                } else {
+                    let _ = std::fs::remove_file(wake_flag_path());
+                    return Some(SingleInstance(handle));
+                }
+            }
+            Err(e) => {
+                // ERROR_ACCESS_DENIED happens when an elevated instance already owns the mutex.
+                if e.code() != ERROR_ACCESS_DENIED.to_hresult() {
+                    return None;
+                }
+            }
+        }
+        if i + 1 < attempts {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    None
+}
+
+/// Signal an already-running Cadence instance (even if elevated) to restore and focus its window.
+pub fn signal_existing_instance() {
+    let _ = std::fs::write(wake_flag_path(), b"1");
+}
+
+/// Find the Cadence top-level viewport window on the current UI thread.
+/// Matches an unowned window with viewport-sized bounds (>= 300x300) so it succeeds on frame 1
+/// even before `eframe` makes the window visible or if `GetWindowTextW` is empty.
+pub fn find_current_thread_window(_title: &str) -> isize {
     unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let search = unsafe { &mut *(lparam.0 as *mut Search<'_>) };
-        let mut buf = [0u16; 128];
-        let len = unsafe { GetWindowTextW(hwnd, &mut buf) };
-        if len > 0 {
-            let text = String::from_utf16_lossy(&buf[..len as usize]);
-            if text == search.title {
-                search.found = hwnd.0 as isize;
+        if unsafe { GetWindow(hwnd, GW_OWNER) }.is_ok() {
+            return BOOL(1);
+        }
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
+            let w = rect.right - rect.left;
+            let h = rect.bottom - rect.top;
+            if w >= 300 && h >= 300 {
+                let found = unsafe { &mut *(lparam.0 as *mut isize) };
+                *found = hwnd.0 as isize;
                 return BOOL(0);
             }
         }
         BOOL(1)
     }
-    let mut s = Search { title, found: 0 };
+    let mut found: isize = 0;
     let tid = unsafe { GetCurrentThreadId() };
-    let _ = unsafe { EnumThreadWindows(tid, Some(enum_cb), LPARAM(&mut s as *mut Search<'_> as isize)) };
-    s.found
+    let _ = unsafe { EnumThreadWindows(tid, Some(enum_cb), LPARAM(&mut found as *mut isize as isize)) };
+    found
 }
 
 pub fn hide_window(hwnd_raw: isize) {
@@ -159,6 +218,9 @@ impl TrayIcon {
             }
 
             let _ = ready_tx.send(Some(hwnd.0 as isize));
+            unsafe {
+                let _ = SetTimer(hwnd, TIMER_WAKE_CHECK, 300, None);
+            }
 
             let mut msg = MSG::default();
             unsafe {
@@ -166,6 +228,7 @@ impl TrayIcon {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
+                let _ = KillTimer(hwnd, TIMER_WAKE_CHECK);
                 let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 drop(Box::from_raw(state_ptr));
@@ -268,6 +331,8 @@ unsafe extern "system" fn tray_wnd_proc(
                     let _ = state.tx.send(TrayCommand::Show);
                     (state.wake)();
                 } else if id == IDM_QUIT {
+                    // Unhide first so eframe/winit runs paint/CloseRequested immediately even if minimized to tray.
+                    show_window(target_hwnd);
                     let _ = state.tx.send(TrayCommand::Quit);
                     if target_hwnd != 0 {
                         let h = HWND(target_hwnd as *mut core::ffi::c_void);
@@ -275,6 +340,19 @@ unsafe extern "system" fn tray_wnd_proc(
                             let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
                         }
                     }
+                    (state.wake)();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_WAKE_CHECK && !ptr.is_null() {
+                let flag = wake_flag_path();
+                if flag.exists() {
+                    let _ = std::fs::remove_file(&flag);
+                    let state = unsafe { &*ptr };
+                    show_window(state.app_hwnd.load(Ordering::SeqCst));
+                    let _ = state.tx.send(TrayCommand::Show);
                     (state.wake)();
                 }
             }
@@ -293,5 +371,17 @@ unsafe extern "system" fn tray_wnd_proc(
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_starts_and_drops_cleanly() {
+        let t = TrayIcon::start(|| {});
+        assert!(t.is_some());
+        drop(t);
     }
 }

@@ -197,12 +197,13 @@ pub fn relaunch_as_admin() -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let verb: Vec<u16> = "runas\0".encode_utf16().collect();
     let file: Vec<u16> = format!("{}\0", exe.display()).encode_utf16().collect();
+    let params: Vec<u16> = "--relaunch\0".encode_utf16().collect();
     let res = unsafe {
         ShellExecuteW(
             None,
             PCWSTR(verb.as_ptr()),
             PCWSTR(file.as_ptr()),
-            PCWSTR::null(),
+            PCWSTR(params.as_ptr()),
             PCWSTR::null(),
             SW_SHOWNORMAL,
         )
