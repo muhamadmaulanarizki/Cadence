@@ -1,5 +1,5 @@
 use anyhow::Result;
-use stabil::{apply, profile, record, session, win};
+use stabil::{apply, applylog, profile, record, session, win};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -28,17 +28,22 @@ impl ApplyWorker {
         let (tx, rx) = mpsc::channel();
 
         let handle = std::thread::spawn(move || {
+            use apply::SystemControl;
+            let mut log = applylog::ApplyLog::open(&applylog::default_path(&state_path));
             let mut ctl = win::control::WinControl::new();
             let mut journal = match apply::Journal::load_or_new(&state_path) {
                 Ok(j) => j,
                 Err(e) => {
+                    log.line(&format!("ERROR: failed to load journal: {e:#}"));
                     let _ = tx.send(ApplyEvent::Error(format!("Failed to load journal: {e:#}")));
                     return;
                 }
             };
 
             if !journal.changes.is_empty() {
+                let count = journal.changes.len();
                 let errs = journal.revert_all(&mut ctl);
+                log.leftovers(count, &errs);
                 if !errs.is_empty() {
                     let _ = tx.send(ApplyEvent::Warning(format!(
                         "{} leftover changes could not be reverted.",
@@ -47,12 +52,17 @@ impl ApplyWorker {
                 }
             }
 
+            log.started(&prof);
+            log.mark_seen(&journal.changes);
             let _ = tx.send(ApplyEvent::Started {
                 game: prof.game.clone(),
             });
 
             while !stop_bg.load(Ordering::SeqCst) {
-                match apply::apply_once(&prof, &mut ctl, &mut journal) {
+                let result = apply::apply_once(&prof, &mut ctl, &mut journal);
+                log.new_changes(&journal.changes);
+                log.track_game(&ctl.list_processes(), &prof.game);
+                match result {
                     Ok(_) => {
                         let mut names: Vec<String> = journal
                             .changes
@@ -75,6 +85,7 @@ impl ApplyWorker {
                         });
                     }
                     Err(e) => {
+                        log.warn(&format!("{e:#}"));
                         let _ = tx.send(ApplyEvent::Warning(format!("{e:#}")));
                     }
                 }
@@ -87,7 +98,9 @@ impl ApplyWorker {
                 }
             }
 
+            let count = journal.changes.len();
             let errs = journal.revert_all(&mut ctl);
+            log.stopped(count, &errs);
             let _ = tx.send(ApplyEvent::Stopped { revert_errors: errs });
         });
 

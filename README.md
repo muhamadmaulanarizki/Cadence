@@ -24,6 +24,7 @@ Built with pure Rust (`eframe`/`egui` + Win32 APIs), **Cadence** uses minimal me
   - **Smart Auto Scan:** Scans currently running background apps in a background thread, ranks them by CPU & RAM usage, filters out protected game/anti-cheat/Windows system/driver processes, and lets you add them with one click.
   - Temporarily switches to your chosen Windows Power Plan (auto-discovers installed plans via `powercfg /list`, including custom plans like ReviOS *Ultra Performance*).
   - **Journaled Auto-Revert (`state.json`):** Every change is recorded before being applied and automatically reverted when you click **Stop & Revert**, close the app, or run **Revert Leftovers** after an unexpected shutdown.
+  - **Activity Log (`stabilize.log`):** Written next to the exe while stabilizing: start/stop time, when the game was detected or exited, each process demoted, power plan switches, and warnings. Use it to confirm Stabilize was actually active during a gaming session.
 - **Evidence-Based Recording & Diagnostics (`Record & Diagnose`):**
   - Integrates with **Intel PresentMon** (console) + Windows PDH / NVML telemetry to capture frame-times alongside CPU, GPU, power, and background process spikes.
   - Calculates **Average FPS**, **1% Low**, **0.1% Low**, and **Stutters/min**, labeling each stutter with its most likely root cause.

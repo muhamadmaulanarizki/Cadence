@@ -2,6 +2,8 @@
 
 #[cfg_attr(not(any(windows, feature = "wincheck")), allow(dead_code))]
 pub mod apply;
+#[cfg_attr(not(any(windows, feature = "wincheck")), allow(dead_code))]
+pub mod applylog;
 pub mod causes;
 pub mod compare;
 pub mod model;

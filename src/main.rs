@@ -150,11 +150,15 @@ fn apply_cmd(profile_path: Option<&std::path::Path>) -> Result<i32> {
         eprintln!("stabil apply/revert butuh hak Administrator (untuk mengubah prioritas proses lain dan power plan).");
         return Ok(2);
     }
+    use stabil::apply::SystemControl;
     let mut ctl = win::control::WinControl::new();
     let mut journal = apply::Journal::load_or_new(&state_path()?)?;
+    let mut log = stabil::applylog::ApplyLog::open(&stabil::applylog::default_path(&state_path()?));
     if !journal.changes.is_empty() {
-        println!("Ditemukan {} perubahan dari sesi sebelumnya yang belum dikembalikan. Mengembalikan dulu...", journal.changes.len());
+        let count = journal.changes.len();
+        println!("Ditemukan {count} perubahan dari sesi sebelumnya yang belum dikembalikan. Mengembalikan dulu...");
         let errs = journal.revert_all(&mut ctl);
+        log.leftovers(count, &errs);
         print_revert(&errs, "Revert sesi lama");
         if !errs.is_empty() {
             return Ok(1);
@@ -170,11 +174,19 @@ fn apply_cmd(profile_path: Option<&std::path::Path>) -> Result<i32> {
     ctrlc::set_handler(move || s2.store(true, Ordering::SeqCst))?;
 
     println!("Profil aktif untuk {}. Proses game/anti-cheat tidak disentuh. Tekan Ctrl+C untuk berhenti dan mengembalikan semua.", prof.game);
+    log.started(&prof);
+    log.mark_seen(&journal.changes);
     while !stop.load(Ordering::SeqCst) {
-        match apply::apply_once(&prof, &mut ctl, &mut journal) {
+        let result = apply::apply_once(&prof, &mut ctl, &mut journal);
+        log.new_changes(&journal.changes);
+        log.track_game(&ctl.list_processes(), &prof.game);
+        match result {
             Ok(0) => {}
             Ok(n) => println!("{n} perubahan baru diterapkan (total tercatat: {}).", journal.changes.len()),
-            Err(e) => eprintln!("Peringatan: {e:#}"),
+            Err(e) => {
+                log.warn(&format!("{e:#}"));
+                eprintln!("Peringatan: {e:#}");
+            }
         }
         for _ in 0..prof.reapply_interval_s * 10 {
             if stop.load(Ordering::SeqCst) {
@@ -183,7 +195,9 @@ fn apply_cmd(profile_path: Option<&std::path::Path>) -> Result<i32> {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
     }
+    let count = journal.changes.len();
     let errs = journal.revert_all(&mut ctl);
+    log.stopped(count, &errs);
     print_revert(&errs, "Selesai");
     Ok(if errs.is_empty() { 0 } else { 1 })
 }

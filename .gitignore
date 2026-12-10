@@ -3,3 +3,4 @@ sessions/
 .superpowers/
 state.json
 profiles/user.toml
+stabilize.log*
