@@ -36,6 +36,8 @@ pub struct TelemetrySample {
     pub top_procs: String,
     #[serde(default)]
     pub disk_queue: Option<f32>,
+    #[serde(default)]
+    pub hard_page_faults_ps: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -91,6 +93,10 @@ pub struct SessionMeta {
     pub qpc_freq: f64,
     #[serde(default)]
     pub label: Option<String>,
+    #[serde(default)]
+    pub stabilized: Option<bool>,
+    #[serde(default)]
+    pub power_plan: Option<String>,
 }
 
 #[cfg(test)]

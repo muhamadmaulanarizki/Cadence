@@ -8,6 +8,8 @@ use std::path::Path;
 pub struct GuiSettings {
     pub dark_theme: bool,
     pub auto_stabilize: bool,
+    pub auto_record: bool,
+    pub auto_record_delay_secs: u64,
     pub minimize_to_tray: bool,
     pub last_profile: Option<String>,
     pub custom_game_dir: String,
@@ -19,6 +21,8 @@ impl Default for GuiSettings {
         Self {
             dark_theme: true,
             auto_stabilize: false,
+            auto_record: false,
+            auto_record_delay_secs: 45,
             minimize_to_tray: false,
             last_profile: None,
             custom_game_dir: String::new(),
@@ -55,6 +59,8 @@ mod tests {
         let s = GuiSettings {
             dark_theme: false,
             auto_stabilize: true,
+            auto_record: true,
+            auto_record_delay_secs: 30,
             minimize_to_tray: true,
             last_profile: Some("cs2.toml".into()),
             custom_game_dir: r"D:\Games".into(),

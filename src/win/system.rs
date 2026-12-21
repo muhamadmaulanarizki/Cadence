@@ -5,9 +5,15 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Power::{GetSystemPowerStatus, PowerGetActiveScheme, PowerReadFriendlyName, SYSTEM_POWER_STATUS};
-use windows::Win32::System::Registry::{RegGetValueW, HKEY, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+    KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE, RRF_RT_REG_DWORD,
+};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SET_QUOTA,
+};
 
 pub fn qpc_freq() -> f64 {
     let mut f = 0i64;
@@ -287,4 +293,152 @@ pub fn set_autostart(enabled: bool) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Enable or disable Windows Game Mode in HKCU\Software\Microsoft\GameBar.
+pub fn set_game_mode(enabled: bool) -> anyhow::Result<()> {
+    let subkey: Vec<u16> = "Software\\Microsoft\\GameBar\0".encode_utf16().collect();
+    let mut key = HKEY::default();
+    let res = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            windows::core::PCWSTR(subkey.as_ptr()),
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut key,
+            None,
+        )
+    };
+    if res.is_err() {
+        anyhow::bail!("Failed to open GameBar registry key: {:?}", res);
+    }
+    let val: u32 = u32::from(enabled);
+    let bytes = val.to_le_bytes();
+    for name in ["AutoGameModeEnabled\0", "AllowAutoGameMode\0"] {
+        let wname: Vec<u16> = name.encode_utf16().collect();
+        let st = unsafe {
+            RegSetValueExW(
+                key,
+                windows::core::PCWSTR(wname.as_ptr()),
+                0,
+                REG_DWORD,
+                Some(&bytes),
+            )
+        };
+        if st.is_err() {
+            let _ = unsafe { RegCloseKey(key) };
+            anyhow::bail!("Failed to write {name}: {:?}", st);
+        }
+    }
+    let _ = unsafe { RegCloseKey(key) };
+    Ok(())
+}
+
+#[cfg_attr(windows, link(name = "kernel32"))]
+extern "system" {
+    fn SetProcessWorkingSetSize(
+        h_process: HANDLE,
+        dw_minimum_working_set_size: usize,
+        dw_maximum_working_set_size: usize,
+    ) -> i32;
+}
+
+/// Best-effort working-set trim on non-protected processes in `targets`.
+/// Never touches the protected game, anti-cheat, or system processes.
+pub fn trim_background_ram(targets: &[String], game: &str) -> usize {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::new());
+    let mut trimmed = 0usize;
+    for (pid, proc_info) in sys.processes() {
+        let name = proc_info.name().to_string_lossy().trim().to_ascii_lowercase();
+        if !targets.iter().any(|t| t.eq_ignore_ascii_case(&name))
+            || crate::profile::is_protected(&name, game)
+        {
+            continue;
+        }
+        if let Ok(h) = unsafe {
+            OpenProcess(
+                PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION,
+                false,
+                pid.as_u32(),
+            )
+        } {
+            let ok = unsafe { SetProcessWorkingSetSize(h, usize::MAX, usize::MAX) } != 0;
+            let _ = unsafe { CloseHandle(h) };
+            if ok {
+                trimmed += 1;
+            }
+        }
+    }
+    trimmed
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LiveHwSnapshot {
+    pub cpu_p_mhz: u32,
+    pub gpu_temp_c: Option<u32>,
+    pub gpu_power_w: Option<f32>,
+    pub gpu_util_pct: Option<u32>,
+    pub ram_used_mb: u64,
+    pub ram_total_mb: u64,
+}
+
+pub struct LiveHwSampler {
+    p_logical: Vec<usize>,
+    n_logical: usize,
+    pinfo_buf: Vec<windows::Win32::System::Power::PROCESSOR_POWER_INFORMATION>,
+    gpu: super::gpu::Gpu,
+}
+
+impl Default for LiveHwSampler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LiveHwSampler {
+    pub fn new() -> Self {
+        let topo = super::cpu::topology().ok();
+        let (p_logical, n_logical) = match topo {
+            Some(t) => {
+                let n = t.classes.len().max(1);
+                (t.p_logical, n)
+            }
+            None => (Vec::new(), 1),
+        };
+        Self {
+            p_logical,
+            n_logical,
+            pinfo_buf: Vec::with_capacity(n_logical),
+            gpu: super::gpu::Gpu::new(),
+        }
+    }
+
+    pub fn sample(&mut self) -> LiveHwSnapshot {
+        let pinfo_ok = super::cpu::power_info_into(&mut self.pinfo_buf, self.n_logical);
+        let cpu_p_mhz = if pinfo_ok && !self.p_logical.is_empty() {
+            let (sum, cnt) = self
+                .p_logical
+                .iter()
+                .filter_map(|&i| self.pinfo_buf.get(i))
+                .fold((0u64, 0u64), |(s, c), p| (s + p.CurrentMhz as u64, c + 1));
+            sum.checked_div(cnt).unwrap_or(0) as u32
+        } else {
+            0
+        };
+        let gpu = self.gpu.read();
+        let (ram_used_mb, ram_total_mb) = memory_mb();
+        LiveHwSnapshot {
+            cpu_p_mhz,
+            gpu_temp_c: gpu.temp_c,
+            gpu_power_w: gpu.power_w,
+            gpu_util_pct: gpu.util_pct,
+            ram_used_mb,
+            ram_total_mb,
+        }
+    }
 }

@@ -4,30 +4,86 @@ use eframe::egui::{self, Color32, CornerRadius, Stroke};
 
 pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
     card_frame(pal).show(ui, |ui| {
-        ui.label(
-            egui::RichText::new("Compare Sessions (Before vs. After)")
-                .size(15.0)
-                .strong()
-                .color(pal.text_primary),
-        );
-        ui.label(
-            egui::RichText::new(
-                "Compare baseline vs. stabilized sessions. Higher 1% Low and lower Stutters/min mean smoother gameplay.",
-            )
-            .size(12.0)
-            .color(pal.text_secondary),
-        );
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new("Compare Sessions (Before vs. After)")
+                        .size(15.0)
+                        .strong()
+                        .color(pal.text_primary),
+                );
+                ui.label(
+                    egui::RichText::new(
+                        "Compare baseline vs. stabilized sessions. Higher 1% Low and lower Stutters/min mean smoother gameplay.",
+                    )
+                    .size(12.0)
+                    .color(pal.text_secondary),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new("Refresh").size(11.5))
+                            .corner_radius(CornerRadius::same(6)),
+                    )
+                    .clicked()
+                {
+                    app.refresh_sessions();
+                }
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new("Open Folder").size(11.5))
+                            .corner_radius(CornerRadius::same(6)),
+                    )
+                    .on_hover_text("Open the sessions directory in Explorer")
+                    .clicked()
+                {
+                    let _ = std::fs::create_dir_all(&app.sessions_root);
+                    stabil::win::system::open_path_or_url(&app.sessions_root.display().to_string());
+                }
+            });
+        });
 
         ui.add_space(12.0);
 
         if app.sessions.len() < 2 {
+            pill_badge(
+                ui,
+                &format!("Sessions Found: {} / 2", app.sessions.len()),
+                pal.warning,
+                pal.warning_bg,
+            );
+            ui.add_space(8.0);
             ui.label(
                 egui::RichText::new(
-                    "Record at least two sessions (e.g., Baseline and After Stabilizing) to compare them here.",
+                    "Stabilizing alone does not automatically save FPS sessions. Record at least two sessions (Baseline + After Stabilizing) in 'Record & Diagnose', or enable 'Auto-record FPS' in Stabilize.",
                 )
                 .size(12.5)
-                .color(pal.text_muted),
+                .color(pal.text_secondary),
             );
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(format!("Looking in: {}", app.sessions_root.display()))
+                    .size(11.5)
+                    .color(pal.text_muted),
+            );
+            ui.add_space(10.0);
+            if ui
+                .add(
+                    egui::Button::new(
+                        egui::RichText::new("Go to Record & Diagnose")
+                            .size(12.5)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(pal.accent)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(7)),
+                )
+                .clicked()
+            {
+                app.tab = crate::gui::app::Tab::Record;
+            }
             return;
         }
 
@@ -125,6 +181,23 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                     .size(12.0)
                     .color(pal.text_secondary),
                 );
+                if let (Some(sa), Some(sb)) = (cmp.stabilized_a, cmp.stabilized_b) {
+                    let lbl = |v: bool| if v { "On" } else { "Off" };
+                    pill_badge(
+                        ui,
+                        &format!("Stabilizer: {} -> {}", lbl(sa), lbl(sb)),
+                        pal.accent,
+                        pal.card_bg_subtle,
+                    );
+                }
+                if let (Some(pa), Some(pb)) = (&cmp.power_plan_a, &cmp.power_plan_b) {
+                    let txt = if pa == pb {
+                        format!("Plan: {pb}")
+                    } else {
+                        format!("Plan: {pa} -> {pb}")
+                    };
+                    pill_badge(ui, &txt, pal.text_secondary, pal.card_bg_subtle);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add(
@@ -146,6 +219,40 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                     }
                 });
             });
+
+            if let (Some(ta), Some(tb)) = (&cmp.telem_a, &cmp.telem_b) {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    pill_badge(
+                        ui,
+                        &format!("CPU P-Core: {} -> {} MHz", ta.avg_cpu_p_mhz, tb.avg_cpu_p_mhz),
+                        pal.text_secondary,
+                        pal.card_bg_subtle,
+                    );
+                    if let (Some(ga), Some(gb)) = (ta.peak_gpu_temp_c, tb.peak_gpu_temp_c) {
+                        pill_badge(
+                            ui,
+                            &format!("Peak GPU Temp: {ga}°C -> {gb}°C"),
+                            pal.text_secondary,
+                            pal.card_bg_subtle,
+                        );
+                    }
+                    if let (Some(pa), Some(pb)) = (ta.avg_gpu_power_w, tb.avg_gpu_power_w) {
+                        pill_badge(
+                            ui,
+                            &format!("Avg GPU Power: {pa:.1}W -> {pb:.1}W"),
+                            pal.text_secondary,
+                            pal.card_bg_subtle,
+                        );
+                    }
+                    pill_badge(
+                        ui,
+                        &format!("Peak RAM: {} -> {} MB", ta.peak_ram_mb, tb.peak_ram_mb),
+                        pal.text_secondary,
+                        pal.card_bg_subtle,
+                    );
+                });
+            }
 
             let mut labels: Vec<&String> = cmp.causes_a.iter().chain(&cmp.causes_b).map(|(l, _)| l).collect();
             labels.sort();

@@ -118,6 +118,8 @@ pub fn run_record_with_options(
             ram_total_mb,
             qpc_freq: clock.qpc_freq(),
             label: None,
+            stabilized: None,
+            power_plan: None,
         })?;
         Ok(reason)
     };

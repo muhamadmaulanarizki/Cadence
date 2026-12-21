@@ -172,6 +172,36 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
             if app.tray.is_some() && ui.checkbox(&mut app.minimize_to_tray, "Minimize to tray on close").changed() {
                 app.save_settings();
             }
+            let can_auto_rec = app.is_admin && app.presentmon_path.is_file();
+            if ui
+                .add_enabled(
+                    can_auto_rec,
+                    egui::Checkbox::new(&mut app.auto_record, "Auto-record FPS on game launch"),
+                )
+                .on_hover_text(
+                    "Automatically records a timed FPS + telemetry session into sessions\\ whenever stabilizing detects the game (or press Ctrl+Shift+R anytime)",
+                )
+                .changed()
+            {
+                app.save_settings();
+            }
+            if app.auto_record {
+                let delay_lbl = match app.auto_record_delay_secs {
+                    0 => "Delay: 0s".to_string(),
+                    s => format!("Delay: {s}s"),
+                };
+                egui::ComboBox::from_id_salt("auto_record_delay_picker")
+                    .selected_text(delay_lbl)
+                    .width(92.0)
+                    .show_ui(ui, |ui| {
+                        for secs in [0_u64, 30, 45, 60] {
+                            let lbl = if secs == 0 { "0s (instant)".to_string() } else { format!("{secs}s (skip menu)") };
+                            if ui.selectable_value(&mut app.auto_record_delay_secs, secs, lbl).clicked() {
+                                app.save_settings();
+                            }
+                        }
+                    });
+            }
             let mut startup = app.start_with_windows;
             if ui
                 .add_enabled(
@@ -191,11 +221,11 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
 
     ui.add_space(10.0);
 
-    // Pre-Flight Gaming Health Check Card
+    // Pre-Flight Gaming Health & Live Hardware Card
     card_frame(pal).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new("Pre-Flight System Health")
+                egui::RichText::new("Pre-Flight Health & Live Hardware")
                     .size(13.5)
                     .strong()
                     .color(pal.text_primary),
@@ -212,10 +242,23 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                 {
                     app.refresh_health();
                 }
+                let trimming = app.trim_ram_rx.is_some();
+                if ui
+                    .add_enabled(
+                        !trimming && app.is_admin,
+                        egui::Button::new(egui::RichText::new(if trimming { "Trimming…" } else { "Trim Background RAM" }).size(11.5))
+                            .corner_radius(CornerRadius::same(6)),
+                    )
+                    .on_hover_text("Safely trims unused RAM working sets from apps in your Demote List (game & system never touched)")
+                    .clicked()
+                {
+                    app.start_trim_ram();
+                }
             });
         });
         ui.add_space(6.0);
         if let Some(h) = &app.health {
+            let mut enable_gm = false;
             ui.horizontal_wrapped(|ui| {
                 match h.ac_online {
                     Some(true) => pill_badge(ui, "AC Power: Plugged In", pal.success, pal.success_bg),
@@ -230,7 +273,18 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                     if ram_low { pal.warning_bg } else { pal.card_bg_subtle },
                 );
                 match h.game_mode_enabled {
-                    Some(false) => pill_badge(ui, "Game Mode: Off", pal.warning, pal.warning_bg),
+                    Some(false) => {
+                        pill_badge(ui, "Game Mode: Off", pal.warning, pal.warning_bg);
+                        if ui
+                            .add(
+                                egui::Button::new(egui::RichText::new("Enable Game Mode").size(11.0))
+                                    .corner_radius(CornerRadius::same(6)),
+                            )
+                            .clicked()
+                        {
+                            enable_gm = true;
+                        }
+                    }
                     _ => pill_badge(ui, "Game Mode: On", pal.success, pal.success_bg),
                 }
                 pill_badge(
@@ -240,8 +294,48 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                     pal.card_bg_subtle,
                 );
             });
+            if enable_gm {
+                app.enable_game_mode();
+            }
         } else {
             ui.label(egui::RichText::new("Checking system health…").size(12.0).color(pal.text_muted));
+        }
+        if let Some(lw) = &app.live_hw {
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if lw.cpu_p_mhz > 0 {
+                    pill_badge(
+                        ui,
+                        &format!("CPU P-Core: {} MHz", lw.cpu_p_mhz),
+                        pal.accent,
+                        pal.card_bg_subtle,
+                    );
+                }
+                if let Some(t) = lw.gpu_temp_c {
+                    let temp_hot = t >= 85;
+                    let gpu_lbl = match (lw.gpu_util_pct, lw.gpu_power_w) {
+                        (Some(u), Some(w)) => format!("GPU: {u}% • {t}°C • {w:.0}W"),
+                        (None, Some(w)) => format!("GPU: {t}°C • {w:.0}W"),
+                        (Some(u), None) => format!("GPU: {u}% • {t}°C"),
+                        (None, None) => format!("GPU: {t}°C"),
+                    };
+                    pill_badge(
+                        ui,
+                        &gpu_lbl,
+                        if temp_hot { pal.danger } else { pal.text_secondary },
+                        if temp_hot { pal.danger_bg } else { pal.card_bg_subtle },
+                    );
+                }
+                if lw.ram_total_mb > 0 {
+                    let pct = (lw.ram_used_mb as f64 / lw.ram_total_mb as f64) * 100.0;
+                    pill_badge(
+                        ui,
+                        &format!("RAM Used: {:.1} / {:.1} GB ({pct:.0}%)", lw.ram_used_mb as f64 / 1024.0, lw.ram_total_mb as f64 / 1024.0),
+                        pal.text_secondary,
+                        pal.card_bg_subtle,
+                    );
+                }
+            });
         }
     });
 
@@ -437,6 +531,18 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                             {
                                 app.start_game_detect();
                             }
+                            if !is_running
+                                && !app.detected_games.is_empty()
+                                && ui
+                                    .add(
+                                        egui::Button::new(egui::RichText::new("+ Profiles for All").size(11.5))
+                                            .corner_radius(CornerRadius::same(6)),
+                                    )
+                                    .on_hover_text("Create .toml profiles for all detected games so Auto-Stabilize recognizes them automatically")
+                                    .clicked()
+                            {
+                                app.create_profiles_for_all_detected();
+                            }
                         });
                     });
 
@@ -566,6 +672,17 @@ pub fn show(ui: &mut egui::Ui, app: &mut StabilApp, pal: Palette) {
                     .clicked()
                 {
                     app.start_auto_scan();
+                }
+                if ui
+                    .add_enabled(
+                        !is_running,
+                        egui::Button::new(egui::RichText::new("+ Common Hogs").size(11.5))
+                            .corner_radius(CornerRadius::same(7)),
+                    )
+                    .on_hover_text("Add common launchers, browsers, and updaters (Steam, Epic, Battle.net, OneDrive, Discord, Chrome, Edge)")
+                    .clicked()
+                {
+                    app.add_common_hogs();
                 }
             });
         });

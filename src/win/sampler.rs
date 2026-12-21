@@ -41,7 +41,7 @@ pub struct WinSampler {
     query: Query,
     cpu_time: Option<Counter>,
     perf_limit: Option<Counter>,
-    page_faults: Option<Counter>,
+    hard_page_faults: Option<Counter>,
     disk_queue: Option<Counter>,
     gpu_3d: Option<Counter>,
     gpu: Gpu,
@@ -50,6 +50,8 @@ pub struct WinSampler {
     cpu_name: String,
     ram_total_mb: u64,
     plan_cache: (Option<windows::core::GUID>, String),
+    top_procs_cache: String,
+    sample_tick: u32,
     pdh_buf: Vec<u64>,
     load_buf: Vec<Option<f64>>,
     pinfo_buf: Vec<PROCESSOR_POWER_INFORMATION>,
@@ -61,7 +63,7 @@ impl WinSampler {
         let query = Query::open()?;
         let cpu_time = query.add(r"\Processor Information(*)\% Processor Time");
         let perf_limit = query.add(r"\Processor Information(_Total)\% Performance Limit");
-        let page_faults = query.add(r"\Memory\Page Faults/sec");
+        let hard_page_faults = query.add(r"\Memory\Pages Input/sec");
         let disk_queue = query.add(r"\PhysicalDisk(_Total)\Current Disk Queue Length");
         let gpu = Gpu::new();
         let gpu_3d = if !gpu.is_available() {
@@ -81,7 +83,7 @@ impl WinSampler {
             query,
             cpu_time,
             perf_limit,
-            page_faults,
+            hard_page_faults,
             disk_queue,
             gpu_3d,
             gpu,
@@ -90,6 +92,8 @@ impl WinSampler {
             cpu_name,
             ram_total_mb: system::memory_mb().1,
             plan_cache: (None, String::new()),
+            top_procs_cache: String::new(),
+            sample_tick: 0,
             pdh_buf: Vec::new(),
             load_buf: vec![None; n_logical],
             pinfo_buf: Vec::with_capacity(n_logical),
@@ -105,12 +109,19 @@ impl WinSampler {
     }
 
     fn top_procs(&mut self) -> String {
+        // Sample process CPU usage once per second (every 4 x 250ms ticks) to keep Cadence overhead low.
+        let tick = self.sample_tick;
+        self.sample_tick = self.sample_tick.wrapping_add(1);
+        if !tick.is_multiple_of(4) && !self.top_procs_cache.is_empty() {
+            return self.top_procs_cache.clone();
+        }
         self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::new().with_cpu());
         let n = self.n_logical;
-        aggregate_top_procs(
+        self.top_procs_cache = aggregate_top_procs(
             self.sys.processes().values().map(|p| (p.name().to_string_lossy(), p.cpu_usage())),
             n,
-        )
+        );
+        self.top_procs_cache.clone()
     }
 }
 
@@ -203,9 +214,10 @@ impl Sampler for WinSampler {
             ac_online: system::ac_online(),
             power_plan: self.power_plan(),
             ram_used_mb,
-            page_faults_ps: self.page_faults.as_ref().and_then(|c| c.value()).unwrap_or(0.0) as f32,
+            page_faults_ps: 0.0,
             top_procs: self.top_procs(),
             disk_queue: self.disk_queue.as_ref().and_then(|c| c.value()).map(|v| v as f32),
+            hard_page_faults_ps: Some(self.hard_page_faults.as_ref().and_then(|c| c.value()).unwrap_or(0.0) as f32),
         }
     }
 

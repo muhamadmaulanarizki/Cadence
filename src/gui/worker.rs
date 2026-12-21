@@ -166,6 +166,7 @@ impl RecordWorker {
         duration_secs: Option<u64>,
         sessions_root: PathBuf,
         presentmon_exe: PathBuf,
+        stabilized: bool,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = stop.clone();
@@ -192,6 +193,10 @@ impl RecordWorker {
                         let _ = tx_state.send(RecordEvent::State(st));
                     },
                 )?;
+                if let Ok(mut meta) = dir.read_meta() {
+                    meta.stabilized = Some(stabilized);
+                    let _ = dir.write_meta(&meta);
+                }
                 Ok((dir.root, reason.as_str().to_string()))
             })();
 
@@ -290,6 +295,64 @@ pub fn spawn_install_presentmon(dest: PathBuf) -> mpsc::Receiver<Result<()>> {
         let _ = tx.send(win::presentmon::download_latest(&dest));
     });
     rx
+}
+
+pub fn spawn_trim_ram(targets: Vec<String>, game: String) -> mpsc::Receiver<usize> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(win::system::trim_background_ram(&targets, &game));
+    });
+    rx
+}
+
+pub struct LiveHwWorker {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+    rx: mpsc::Receiver<win::system::LiveHwSnapshot>,
+}
+
+impl LiveHwWorker {
+    pub fn start() -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let (tx, rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let mut sampler = win::system::LiveHwSampler::new();
+            while !stop_bg.load(Ordering::SeqCst) {
+                if tx.send(sampler.sample()).is_err() {
+                    break;
+                }
+                for _ in 0..20 {
+                    if stop_bg.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
+        Self {
+            stop,
+            handle: Some(handle),
+            rx,
+        }
+    }
+
+    pub fn poll_latest(&self) -> Option<win::system::LiveHwSnapshot> {
+        let mut latest = None;
+        while let Ok(v) = self.rx.try_recv() {
+            latest = Some(v);
+        }
+        latest
+    }
+}
+
+impl Drop for LiveHwWorker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
 }
 
 pub struct GameWatcher {

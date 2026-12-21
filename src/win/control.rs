@@ -6,14 +6,16 @@ use super::system;
 use crate::apply::SystemControl;
 use anyhow::{bail, Result};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use windows::core::GUID;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Power::PowerSetActiveScheme;
 use windows::Win32::System::Registry::HKEY;
 use windows::Win32::System::Threading::{
-    GetPriorityClass, OpenProcess, ProcessPowerThrottling, SetPriorityClass, SetProcessInformation,
-    PROCESS_CREATION_FLAGS, PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+    GetPriorityClass, GetProcessAffinityMask, OpenProcess, ProcessPowerThrottling,
+    SetPriorityClass, SetProcessAffinityMask, SetProcessInformation, PROCESS_CREATION_FLAGS,
+    PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
     PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
 };
 
@@ -58,6 +60,8 @@ impl Drop for Proc {
 pub struct WinControl {
     timer_set: bool,
     sys: RefCell<System>,
+    e_core_mask: Option<usize>,
+    old_affinity: HashMap<u32, usize>,
 }
 
 impl Default for WinControl {
@@ -66,11 +70,29 @@ impl Default for WinControl {
     }
 }
 
+pub fn hybrid_e_core_mask(p_logical: &[usize], e_logical: &[usize]) -> Option<usize> {
+    if p_logical.is_empty() || e_logical.is_empty() {
+        return None;
+    }
+    let mut mask = 0usize;
+    for &idx in e_logical {
+        if idx < usize::BITS as usize {
+            mask |= 1usize << idx;
+        }
+    }
+    (mask != 0).then_some(mask)
+}
+
 impl WinControl {
     pub fn new() -> Self {
+        let e_core_mask = super::cpu::topology()
+            .ok()
+            .and_then(|t| hybrid_e_core_mask(&t.p_logical, &t.e_logical));
         Self {
             timer_set: false,
             sys: RefCell::new(System::new()),
+            e_core_mask,
+            old_affinity: HashMap::new(),
         }
     }
 }
@@ -137,6 +159,24 @@ impl SystemControl for WinControl {
                 std::mem::size_of::<u32>() as u32,
             )
         };
+        if let Some(e_mask) = self.e_core_mask {
+            let mut proc_mask = 0usize;
+            let mut sys_mask = 0usize;
+            if unsafe { GetProcessAffinityMask(p.0, &mut proc_mask, &mut sys_mask) }.is_ok() {
+                if on {
+                    let target = e_mask & sys_mask;
+                    if target != 0 && proc_mask != target {
+                        self.old_affinity.entry(pid).or_insert(proc_mask);
+                        let _ = unsafe { SetProcessAffinityMask(p.0, target) };
+                    }
+                } else {
+                    let restore = self.old_affinity.remove(&pid).unwrap_or(sys_mask);
+                    if restore != 0 && proc_mask != restore {
+                        let _ = unsafe { SetProcessAffinityMask(p.0, restore) };
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -174,5 +214,17 @@ impl SystemControl for WinControl {
             bail!("NtSetTimerResolution gagal: 0x{st:08x}");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hybrid_e_core_mask;
+
+    #[test]
+    fn e_core_mask_only_on_hybrid_cpu() {
+        assert_eq!(hybrid_e_core_mask(&[0, 1, 2, 3], &[]), None);
+        assert_eq!(hybrid_e_core_mask(&[], &[0, 1]), None);
+        assert_eq!(hybrid_e_core_mask(&[0, 1, 2, 3], &[4, 5, 6, 7]), Some(0b1111_0000));
     }
 }

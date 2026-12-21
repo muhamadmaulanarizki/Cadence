@@ -22,9 +22,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterWindowMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow,
     TrackPopupMenu, TranslateMessage, GWLP_USERDATA, GW_OWNER, HWND_MESSAGE, IDI_APPLICATION,
     MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, SW_HIDE, SW_RESTORE, SW_SHOW,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK,
-    WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSW,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_HOTKEY,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSW,
 };
+
+#[cfg_attr(windows, link(name = "user32"))]
+extern "system" {
+    fn RegisterHotKey(h_wnd: HWND, id: i32, fs_modifiers: u32, vk: u32) -> i32;
+    fn UnregisterHotKey(h_wnd: HWND, id: i32) -> i32;
+}
 
 const WM_TRAYICON: u32 = WM_USER + 42;
 const WM_UPDATE_TIP: u32 = WM_USER + 43;
@@ -32,13 +38,20 @@ const IDM_SHOW: usize = 1001;
 const IDM_QUIT: usize = 1002;
 const IDM_TOGGLE_AUTO: usize = 1003;
 const IDM_STOP_STABILIZE: usize = 1004;
+const IDM_TOGGLE_RECORD: usize = 1005;
 const TIMER_WAKE_CHECK: usize = 1;
+const HOTKEY_TOGGLE_RECORD: i32 = 1;
+const MOD_CONTROL: u32 = 0x0002;
+const MOD_SHIFT: u32 = 0x0004;
+const MOD_NOREPEAT: u32 = 0x4000;
+const VK_R: u32 = 0x52;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayCommand {
     Show,
     ToggleAuto,
     StopStabilize,
+    ToggleRecord,
     Quit,
 }
 
@@ -47,6 +60,7 @@ pub struct TrayStatus {
     pub tooltip: String,
     pub status_line: String,
     pub is_stabilizing: bool,
+    pub is_recording: bool,
     pub auto_stabilize: bool,
 }
 
@@ -56,6 +70,7 @@ impl Default for TrayStatus {
             tooltip: "Cadence — FPS Stabilizer".to_string(),
             status_line: "Status: Idle".to_string(),
             is_stabilizing: false,
+            is_recording: false,
             auto_stabilize: false,
         }
     }
@@ -271,6 +286,12 @@ impl TrayIcon {
             let _ = ready_tx.send(Some(hwnd.0 as isize));
             unsafe {
                 let _ = SetTimer(hwnd, TIMER_WAKE_CHECK, 300, None);
+                let _ = RegisterHotKey(
+                    hwnd,
+                    HOTKEY_TOGGLE_RECORD,
+                    MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
+                    VK_R,
+                );
             }
 
             let mut msg = MSG::default();
@@ -279,6 +300,7 @@ impl TrayIcon {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
+                let _ = UnregisterHotKey(hwnd, HOTKEY_TOGGLE_RECORD);
                 let _ = KillTimer(hwnd, TIMER_WAKE_CHECK);
                 let st = &*state_ptr;
                 let _ = Shell_NotifyIconW(NIM_DELETE, &st.nid);
@@ -398,6 +420,12 @@ unsafe extern "system" fn tray_wnd_proc(
                     if let Ok(menu) = CreatePopupMenu() {
                         let status_txt: Vec<u16> = format!("{}\0", cur_status.status_line).encode_utf16().collect();
                         let show_txt: Vec<u16> = "Open Cadence\0".encode_utf16().collect();
+                        let rec_lbl = if cur_status.is_recording {
+                            "Stop Recording (Ctrl+Shift+R)\0"
+                        } else {
+                            "Record FPS (Ctrl+Shift+R)\0"
+                        };
+                        let rec_txt: Vec<u16> = rec_lbl.encode_utf16().collect();
                         let stop_txt: Vec<u16> = "Stop & Revert\0".encode_utf16().collect();
                         let auto_txt: Vec<u16> = "Auto-Stabilize\0".encode_utf16().collect();
                         let quit_txt: Vec<u16> = "Quit\0".encode_utf16().collect();
@@ -405,6 +433,7 @@ unsafe extern "system" fn tray_wnd_proc(
                         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(status_txt.as_ptr()));
                         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
                         let _ = AppendMenuW(menu, MF_STRING, IDM_SHOW, PCWSTR(show_txt.as_ptr()));
+                        let _ = AppendMenuW(menu, MF_STRING, IDM_TOGGLE_RECORD, PCWSTR(rec_txt.as_ptr()));
                         if cur_status.is_stabilizing {
                             let _ = AppendMenuW(menu, MF_STRING, IDM_STOP_STABILIZE, PCWSTR(stop_txt.as_ptr()));
                         }
@@ -446,6 +475,9 @@ unsafe extern "system" fn tray_wnd_proc(
                 } else if id == IDM_TOGGLE_AUTO {
                     let _ = state.tx.send(TrayCommand::ToggleAuto);
                     (state.wake)();
+                } else if id == IDM_TOGGLE_RECORD {
+                    let _ = state.tx.send(TrayCommand::ToggleRecord);
+                    (state.wake)();
                 } else if id == IDM_STOP_STABILIZE {
                     let _ = state.tx.send(TrayCommand::StopStabilize);
                     (state.wake)();
@@ -461,6 +493,14 @@ unsafe extern "system" fn tray_wnd_proc(
                     }
                     (state.wake)();
                 }
+            }
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            if wparam.0 == HOTKEY_TOGGLE_RECORD as usize && !ptr.is_null() {
+                let state = unsafe { &*ptr };
+                let _ = state.tx.send(TrayCommand::ToggleRecord);
+                (state.wake)();
             }
             LRESULT(0)
         }

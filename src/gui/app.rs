@@ -3,8 +3,8 @@ use crate::gui::titlebar::draw_titlebar;
 use crate::gui::views;
 use crate::gui::worker::{
     revert_leftovers, spawn_compare, spawn_detect_games, spawn_health_check,
-    spawn_install_presentmon, spawn_load_report, spawn_scan_custom_folder, ApplyEvent,
-    ApplyWorker, GameWatcher, RecordEvent, RecordWorker,
+    spawn_install_presentmon, spawn_load_report, spawn_scan_custom_folder, spawn_trim_ram,
+    ApplyEvent, ApplyWorker, GameWatcher, LiveHwWorker, RecordEvent, RecordWorker,
 };
 use eframe::egui::{self, Color32, CornerRadius, Margin, Stroke, Vec2};
 use stabil::{applylog, compare, game_detect, profile, record, report, session, settings, win};
@@ -52,8 +52,12 @@ pub struct StabilApp {
     pub demoted_names: Vec<String>,
     pub game_running: bool,
     pub auto_stabilize: bool,
+    pub auto_record: bool,
+    pub auto_record_delay_secs: u64,
     pub auto_started: bool,
     pub auto_seen_game: bool,
+    pub auto_recorded_this_run: bool,
+    pub game_seen_since: Option<std::time::Instant>,
     pub minimize_to_tray: bool,
     pub start_with_windows: bool,
     pub pending_start_minimized: bool,
@@ -64,9 +68,12 @@ pub struct StabilApp {
     pub activity_lines: Vec<String>,
     pub presentmon_install_rx: Option<mpsc::Receiver<anyhow::Result<()>>>,
 
-    // Pre-Flight Health Check
+    // Pre-Flight Health Check & Live Hardware
     pub health: Option<win::system::HealthSnapshot>,
     pub health_rx: Option<mpsc::Receiver<win::system::HealthSnapshot>>,
+    pub live_hw: Option<win::system::LiveHwSnapshot>,
+    pub live_hw_worker: Option<LiveHwWorker>,
+    pub trim_ram_rx: Option<mpsc::Receiver<usize>>,
 
     // Record & sessions state
     pub record_process: String,
@@ -182,8 +189,12 @@ impl StabilApp {
             demoted_names: Vec::new(),
             game_running: false,
             auto_stabilize: gui_cfg.auto_stabilize,
+            auto_record: gui_cfg.auto_record,
+            auto_record_delay_secs: gui_cfg.auto_record_delay_secs,
             auto_started: false,
             auto_seen_game: false,
+            auto_recorded_this_run: false,
+            game_seen_since: None,
             minimize_to_tray: gui_cfg.minimize_to_tray,
             start_with_windows: win::system::is_autostart_enabled(),
             pending_start_minimized: start_minimized && tray.is_some(),
@@ -195,6 +206,9 @@ impl StabilApp {
             presentmon_install_rx: None,
             health: None,
             health_rx: None,
+            live_hw: None,
+            live_hw_worker: None,
+            trim_ram_rx: None,
             record_process: "VALORANT-Win64-Shipping.exe".to_string(),
             record_target_fps: "144".to_string(),
             record_duration_mins: gui_cfg.record_duration_mins,
@@ -236,6 +250,8 @@ impl StabilApp {
         let cfg = settings::GuiSettings {
             dark_theme: self.theme == ThemeMode::Dark,
             auto_stabilize: self.auto_stabilize,
+            auto_record: self.auto_record,
+            auto_record_delay_secs: self.auto_record_delay_secs,
             minimize_to_tray: self.minimize_to_tray,
             last_profile: self
                 .profile_path
@@ -277,19 +293,25 @@ impl StabilApp {
     pub fn sync_tray_status(&self) {
         let Some(tray) = &self.tray else { return };
         let is_stabilizing = self.apply_worker.is_some();
-        let (tooltip, status_line) = if is_stabilizing {
+        let is_recording = self.record_worker.is_some();
+        let (tooltip, status_line) = if is_stabilizing && is_recording {
+            (
+                format!("Cadence — Active + Recording ({})", self.game_exe),
+                format!("Status: Stabilizing & Recording ({})", self.game_exe),
+            )
+        } else if is_stabilizing {
             let tip = format!("Cadence — Active ({}, {} demoted)", self.game_exe, self.demoted_count);
             let line = format!("Status: Active ({})", self.game_exe);
             (tip, line)
+        } else if is_recording {
+            (
+                "Cadence — Recording frame times".to_string(),
+                "Status: Recording".to_string(),
+            )
         } else if self.watcher.is_some() {
             (
                 "Cadence — Watching profiles".to_string(),
                 "Status: Watching profiles".to_string(),
-            )
-        } else if self.record_worker.is_some() {
-            (
-                "Cadence — Recording frame times".to_string(),
-                "Status: Recording".to_string(),
             )
         } else {
             ("Cadence — Idle".to_string(), "Status: Idle".to_string())
@@ -298,6 +320,7 @@ impl StabilApp {
             tooltip,
             status_line,
             is_stabilizing,
+            is_recording,
             auto_stabilize: self.auto_stabilize,
         });
     }
@@ -536,6 +559,114 @@ impl StabilApp {
         }
     }
 
+    pub fn enable_game_mode(&mut self) {
+        match win::system::set_game_mode(true) {
+            Ok(_) => {
+                self.refresh_health();
+                self.set_banner("Windows Game Mode enabled.".into(), false);
+            }
+            Err(e) => self.set_banner(format!("Failed to enable Game Mode: {e:#}"), true),
+        }
+    }
+
+    pub fn start_trim_ram(&mut self) {
+        if self.trim_ram_rx.is_some() {
+            return;
+        }
+        self.trim_ram_rx = Some(spawn_trim_ram(self.demote_list.clone(), self.game_exe.clone()));
+    }
+
+    pub fn add_common_hogs(&mut self) {
+        const COMMON: &[&str] = &[
+            "steamwebhelper.exe",
+            "epicgameslauncher.exe",
+            "battle.net.exe",
+            "eaapp.exe",
+            "ubisoftconnect.exe",
+            "onedrive.exe",
+            "discord.exe",
+            "chrome.exe",
+            "msedge.exe",
+            "searchindexer.exe",
+        ];
+        let mut added = 0usize;
+        for name in COMMON {
+            if self.try_add_demote(name) {
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.set_banner(
+                format!("Added {added} common background app(s) to Demote List (save profile to persist)."),
+                false,
+            );
+        } else {
+            self.set_banner("All common background apps are already in your Demote List.".into(), false);
+        }
+    }
+
+    pub fn create_profiles_for_all_detected(&mut self) {
+        if self.detected_games.is_empty() {
+            return;
+        }
+        let _ = std::fs::create_dir_all(&self.profiles_dir);
+        let mut existing_exes: Vec<String> = Vec::new();
+        for p in &self.available_profiles {
+            if let Ok(txt) = std::fs::read_to_string(p) {
+                if let Ok(prof) = profile::load_profile(&txt) {
+                    existing_exes.push(prof.game.trim().to_ascii_lowercase());
+                }
+            }
+        }
+        let mut created = 0usize;
+        for g in &self.detected_games {
+            let exe_lower = g.exe_name.trim().to_ascii_lowercase();
+            if exe_lower.is_empty() || existing_exes.contains(&exe_lower) {
+                continue;
+            }
+            let slug: String = g
+                .display_name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+                .collect();
+            let base = slug.trim_matches('-');
+            let base = if base.is_empty() {
+                exe_lower.trim_end_matches(".exe")
+            } else {
+                base
+            };
+            let mut candidate = self.profiles_dir.join(format!("{base}.toml"));
+            if candidate.exists() {
+                candidate = self
+                    .profiles_dir
+                    .join(format!("{}-{}.toml", base, exe_lower.trim_end_matches(".exe")));
+            }
+            if candidate.exists() {
+                continue;
+            }
+            let prof = profile::Profile {
+                game: g.exe_name.trim().to_string(),
+                demote: self.demote_list.clone(),
+                power_plan: self.selected_power_plan.clone(),
+                timer_resolution_ms: self.timer_resolution_ms,
+                reapply_interval_s: self.reapply_interval_s.max(1),
+            };
+            if let Ok(out) = profile::serialize_profile(&prof) {
+                if std::fs::write(&candidate, out).is_ok() {
+                    existing_exes.push(exe_lower);
+                    created += 1;
+                }
+            }
+        }
+        self.refresh_profiles();
+        self.sync_watcher();
+        if created > 0 {
+            self.set_banner(format!("Created {created} new game profile(s) in profiles\\."), false);
+        } else {
+            self.set_banner("All detected games already have matching profiles.".into(), false);
+        }
+    }
+
     pub fn try_add_demote(&mut self, name: &str) -> bool {
         let clean = name.trim().to_ascii_lowercase();
         if clean.is_empty() {
@@ -585,6 +716,7 @@ impl StabilApp {
         self.game_running = auto_started;
         self.auto_started = auto_started;
         self.auto_seen_game = auto_started;
+        self.game_seen_since = auto_started.then(std::time::Instant::now);
         self.banner = None;
         self.apply_worker = Some(ApplyWorker::start(prof, self.state_path.clone()));
         self.sync_tray_status();
@@ -600,6 +732,8 @@ impl StabilApp {
         self.game_running = false;
         self.auto_started = false;
         self.auto_seen_game = false;
+        self.auto_recorded_this_run = false;
+        self.game_seen_since = None;
         self.refresh_activity_log();
         self.refresh_health();
         self.sync_watcher();
@@ -629,12 +763,18 @@ impl StabilApp {
         };
         self.banner = None;
         self.record_state = Some(record::RecordState::WaitingForTarget);
+        let proc_name = if self.record_process.trim().is_empty() {
+            self.game_exe.trim().to_string()
+        } else {
+            self.record_process.trim().to_string()
+        };
         self.record_worker = Some(RecordWorker::start(
-            self.record_process.trim().to_string(),
+            proc_name,
             target_fps,
             duration_secs,
             self.sessions_root.clone(),
             self.presentmon_path.clone(),
+            self.apply_worker.is_some(),
         ));
     }
 
@@ -676,6 +816,18 @@ impl StabilApp {
             if let Some(first) = self.sessions.first().cloned() {
                 self.load_session_report(first);
             }
+        }
+        if self.compare_a.as_ref().is_some_and(|a| !self.sessions.contains(a)) {
+            self.compare_a = None;
+            self.comparison = None;
+        }
+        if self.compare_b.as_ref().is_some_and(|b| !self.sessions.contains(b)) {
+            self.compare_b = None;
+            self.comparison = None;
+        }
+        if self.sessions.len() >= 2 && self.compare_a.is_none() && self.compare_b.is_none() {
+            self.compare_a = Some(self.sessions[1].clone());
+            self.compare_b = Some(self.sessions[0].clone());
         }
     }
 
@@ -820,6 +972,9 @@ impl StabilApp {
                     self.game_running = game_running;
                     if game_running {
                         self.auto_seen_game = true;
+                        self.game_seen_since.get_or_insert_with(std::time::Instant::now);
+                    } else {
+                        self.game_seen_since = None;
                     }
                     self.refresh_activity_log();
                 }
@@ -853,6 +1008,32 @@ impl StabilApp {
             } else if self.auto_started && self.auto_seen_game && !self.game_running {
                 self.stop_stabilizing();
                 self.set_banner("Auto-Stabilize: game exited, changes reverted cleanly.".into(), false);
+            }
+            if self.apply_worker.is_some()
+                && self.game_running
+                && !self.auto_recorded_this_run
+                && self.auto_record
+                && self.is_admin
+                && self.presentmon_path.is_file()
+                && self.record_worker.is_none()
+                && self.game_seen_since.is_some_and(|t| t.elapsed().as_secs() >= self.auto_record_delay_secs)
+            {
+                let game = self.game_exe.trim().to_string();
+                if !game.is_empty() {
+                    self.auto_recorded_this_run = true;
+                    let target_fps = self.record_target_fps.trim().parse::<u32>().ok();
+                    let dur_secs = self.record_duration_mins.max(3) * 60;
+                    self.record_process = game.clone();
+                    self.record_state = Some(record::RecordState::WaitingForTarget);
+                    self.record_worker = Some(RecordWorker::start(
+                        game,
+                        target_fps,
+                        Some(dur_secs),
+                        self.sessions_root.clone(),
+                        self.presentmon_path.clone(),
+                        true,
+                    ));
+                }
             }
         } else if let Some(w) = &self.watcher {
             if let Some(Some((matched_profile, matched_game))) = w.poll_latest() {
@@ -982,6 +1163,29 @@ impl StabilApp {
             }
         }
 
+        if let Some(rx) = &self.trim_ram_rx {
+            match rx.try_recv() {
+                Ok(n) => {
+                    self.trim_ram_rx = None;
+                    self.refresh_health();
+                    self.set_banner(
+                        format!("Trimmed unused RAM from {n} background process(es)."),
+                        false,
+                    );
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.trim_ram_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+
+        if let Some(lw) = &self.live_hw_worker {
+            if let Some(snap) = lw.poll_latest() {
+                self.live_hw = Some(snap);
+            }
+        }
+
         if let Some(rx) = &self.compare_rx {
             match rx.try_recv() {
                 Ok(Ok(c)) => {
@@ -1011,6 +1215,7 @@ impl StabilApp {
         if let Some(mut w) = self.record_worker.take() {
             let _ = w.stop_and_wait();
         }
+        self.live_hw_worker = None;
         self.tray = None;
     }
 }
@@ -1062,6 +1267,19 @@ impl eframe::App for StabilApp {
                         self.stop_stabilizing();
                         win::tray::show_window(self.main_hwnd);
                     }
+                    win::tray::TrayCommand::ToggleRecord => {
+                        if self.record_worker.is_some() {
+                            self.stop_recording();
+                        } else if self.is_admin && self.presentmon_path.is_file() {
+                            self.start_recording();
+                        } else {
+                            self.set_banner(
+                                "Cannot record: requires Admin privileges and PresentMon.exe.".into(),
+                                true,
+                            );
+                            win::tray::show_window(self.main_hwnd);
+                        }
+                    }
                     win::tray::TrayCommand::Quit => {
                         self.shutdown_workers();
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1071,7 +1289,16 @@ impl eframe::App for StabilApp {
             }
         }
         self.sync_tray_status();
-        if self.apply_worker.is_some()
+        let win_visible = !self.pending_start_minimized
+            && (self.main_hwnd == 0 || win::tray::is_window_visible(self.main_hwnd));
+        if self.tab == Tab::Stabilize && win_visible {
+            if self.live_hw_worker.is_none() {
+                self.live_hw_worker = Some(LiveHwWorker::start());
+            }
+        } else {
+            self.live_hw_worker = None;
+        }
+        let has_active_worker = self.apply_worker.is_some()
             || self.watcher.is_some()
             || self.record_worker.is_some()
             || self.scan_rx.is_some()
@@ -1080,8 +1307,13 @@ impl eframe::App for StabilApp {
             || self.report_rx.is_some()
             || self.compare_rx.is_some()
             || self.health_rx.is_some()
-        {
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            || self.trim_ram_rx.is_some();
+        if has_active_worker {
+            // While hidden in tray, poll at 1s instead of 250ms to avoid unnecessary OpenGL/CPU wakeups.
+            let interval_ms = if win_visible { 250 } else { 1000 };
+            ctx.request_repaint_after(std::time::Duration::from_millis(interval_ms));
+        } else if self.live_hw_worker.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(1000));
         }
 
         let pal: Palette = apply_theme(ctx, self.theme);
@@ -1191,6 +1423,9 @@ impl eframe::App for StabilApp {
                                                 )
                                                 .clicked()
                                             {
+                                                if self.tab != tab && matches!(tab, Tab::Record | Tab::Compare) {
+                                                    self.refresh_sessions();
+                                                }
                                                 self.tab = tab;
                                             }
                                         }

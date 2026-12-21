@@ -9,6 +9,7 @@ pub const BG_PCT: f32 = 10.0;
 pub const DISCORD_PCT: f32 = 5.0;
 pub const BOUND_RATIO: f64 = 0.9;
 pub const PAGE_FAULTS_HIGH: f32 = 5000.0;
+pub const HARD_PAGE_FAULTS_HIGH: f32 = 100.0;
 pub const RAM_HIGH_PCT: f64 = 92.0;
 pub const DISK_QUEUE_HIGH: f32 = 2.0;
 
@@ -65,15 +66,18 @@ pub fn classify_with_ram(
     let game = game_process.to_ascii_lowercase();
     for s in near {
         for (name, pct) in parse_top_procs(&s.top_procs) {
+            if crate::profile::is_protected(&name, &game) {
+                continue;
+            }
             let threshold = if name == "discord.exe" { DISCORD_PCT } else { BG_PCT };
             let cause = Cause::BackgroundProc(name.clone());
-            if name != game && pct >= threshold && !causes.contains(&cause) {
+            if pct >= threshold && !causes.contains(&cause) {
                 causes.push(cause);
             }
         }
     }
     if near.iter().any(|s| {
-        s.page_faults_ps >= PAGE_FAULTS_HIGH
+        s.hard_page_faults_ps.is_some_and(|p| p >= HARD_PAGE_FAULTS_HIGH)
             || (ram_total_mb > 0 && (s.ram_used_mb as f64 / ram_total_mb as f64) * 100.0 >= RAM_HIGH_PCT)
     }) {
         causes.push(Cause::MemoryPressure);
@@ -254,11 +258,29 @@ mod tests {
 
     #[test]
     fn memory_pressure_from_page_faults_and_ram() {
-        let t = [sample(10.0, |s| s.page_faults_ps = 6000.0)];
+        // High soft page_faults_ps alone should NOT falsely trigger MEMORY_PRESSURE when RAM is plentiful.
+        let soft_only = [sample(10.0, |s| {
+            s.page_faults_ps = 50_000.0;
+            s.ram_used_mb = 10_000;
+        })];
+        assert_eq!(classify_with_ram(&ev(), &[], &soft_only, GAME, 20_000), vec![Cause::Unknown]);
+
+        let t = [sample(10.0, |s| s.hard_page_faults_ps = Some(150.0))];
         assert_eq!(classify(&ev(), &[], &t, GAME), vec![Cause::MemoryPressure]);
 
         let t2 = [sample(10.0, |s| s.ram_used_mb = 15_500)];
         assert_eq!(classify_with_ram(&ev(), &[], &t2, GAME, 16_000), vec![Cause::MemoryPressure]);
+    }
+
+    #[test]
+    fn protected_procs_ignored_in_background_cause() {
+        let t = [sample(10.0, |s| {
+            s.top_procs = "vgc.exe:20.0;system:15.0;cadence.exe:12.0;obs64.exe:11.0".into();
+        })];
+        assert_eq!(
+            classify(&ev(), &[], &t, GAME),
+            vec![Cause::BackgroundProc("obs64.exe".into())]
+        );
     }
 
     #[test]

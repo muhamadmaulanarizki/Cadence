@@ -12,6 +12,7 @@ use std::collections::HashMap;
 
 pub const MAX_SERIES_POINTS: usize = 4000;
 
+#[derive(Debug, Clone, PartialEq)]
 pub struct TelemSummary {
     pub avg_cpu_p_mhz: u32,
     pub peak_gpu_temp_c: Option<u32>,
@@ -36,6 +37,7 @@ pub struct ReportData {
     pub t0: f64,
     /// Status AC mayoritas sampel telemetri (None kalau tidak diketahui).
     pub ac_majority: Option<bool>,
+    pub power_plan: Option<String>,
 }
 
 pub fn build(dir: &SessionDir) -> Result<ReportData> {
@@ -96,6 +98,7 @@ pub fn build(dir: &SessionDir) -> Result<ReportData> {
         (ms[idx99], *ms.last().unwrap())
     };
     let telem_summary = summarize_telemetry(&telem);
+    let power_plan = power_plan_majority(&telem).or_else(|| meta.power_plan.clone());
     Ok(ReportData {
         summary: summarize(&frames, events.len()),
         events,
@@ -109,6 +112,7 @@ pub fn build(dir: &SessionDir) -> Result<ReportData> {
         worst_frame_ms,
         t0,
         ac_majority: ac_majority(&telem),
+        power_plan,
     })
 }
 
@@ -150,6 +154,20 @@ fn ac_majority(telem: &[crate::model::TelemetrySample]) -> Option<bool> {
         std::cmp::Ordering::Less => Some(false),
         std::cmp::Ordering::Equal => None,
     }
+}
+
+fn power_plan_majority(telem: &[crate::model::TelemetrySample]) -> Option<String> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for s in telem {
+        let p = s.power_plan.trim();
+        if !p.is_empty() {
+            *counts.entry(p).or_insert(0) += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(b.0)))
+        .map(|(k, _)| k.to_string())
 }
 
 fn mmss(secs: f64) -> String {
@@ -454,6 +472,8 @@ mod tests {
             ram_total_mb: 20480,
             qpc_freq: FREQ,
             label: None,
+            stabilized: None,
+            power_plan: None,
         })
         .unwrap();
         s

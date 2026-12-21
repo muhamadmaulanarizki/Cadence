@@ -56,6 +56,7 @@ mod tests {
             page_faults_ps: 120.0,
             top_procs: "discord.exe:6.0;chrome.exe:2.5".into(),
             disk_queue: Some(0.4),
+            hard_page_faults_ps: Some(2.0),
         };
         let empty_gpu = TelemetrySample { t_s: 12.5, gpu_clock_mhz: None, gpu_temp_c: None, gpu_power_w: None,
             gpu_util_pct: None, gpu_throttle_bits: None, cpu_perf_limit_pct: None, ac_online: None, ..full.clone() };

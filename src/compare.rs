@@ -1,6 +1,6 @@
 //! Membandingkan dua sesi (mis. sebelum vs sesudah `apply`).
 
-use crate::report::ReportData;
+use crate::report::{ReportData, TelemSummary};
 use crate::stats::Summary;
 use anyhow::{bail, Result};
 
@@ -11,6 +11,12 @@ pub struct Comparison {
     pub b: Summary,
     pub causes_a: Vec<(String, usize)>,
     pub causes_b: Vec<(String, usize)>,
+    pub telem_a: Option<TelemSummary>,
+    pub telem_b: Option<TelemSummary>,
+    pub stabilized_a: Option<bool>,
+    pub stabilized_b: Option<bool>,
+    pub power_plan_a: Option<String>,
+    pub power_plan_b: Option<String>,
     pub warnings: Vec<String>,
 }
 
@@ -39,6 +45,12 @@ pub fn compare(a: &ReportData, b: &ReportData) -> Result<Comparison> {
         b: sb.clone(),
         causes_a: a.cause_counts.clone(),
         causes_b: b.cause_counts.clone(),
+        telem_a: a.telem_summary.clone(),
+        telem_b: b.telem_summary.clone(),
+        stabilized_a: a.meta.stabilized,
+        stabilized_b: b.meta.stabilized,
+        power_plan_a: a.power_plan.clone(),
+        power_plan_b: b.power_plan.clone(),
         warnings,
     })
 }
@@ -62,6 +74,18 @@ pub fn render_compare(c: &Comparison) -> String {
         out += &format!("{name:<15} {a:>10.2} {b:>10.2} {:>9}\n", pct(a, b));
     }
     out += "\n(1% low naik dan stutter/menit turun = lebih stabil)\n";
+
+    if let (Some(ta), Some(tb)) = (&c.telem_a, &c.telem_b) {
+        out += "\nHardware        A -> B\n";
+        out += &format!("  CPU P-Core    {} -> {} MHz\n", ta.avg_cpu_p_mhz, tb.avg_cpu_p_mhz);
+        if let (Some(ga), Some(gb)) = (ta.peak_gpu_temp_c, tb.peak_gpu_temp_c) {
+            out += &format!("  Peak GPU Temp {ga}°C -> {gb}°C\n");
+        }
+        if let (Some(pa), Some(pb)) = (ta.avg_gpu_power_w, tb.avg_gpu_power_w) {
+            out += &format!("  Avg GPU Power {pa:.1}W -> {pb:.1}W\n");
+        }
+        out += &format!("  Peak RAM      {} -> {} MB\n", ta.peak_ram_mb, tb.peak_ram_mb);
+    }
 
     let mut labels: Vec<&String> = c.causes_a.iter().chain(&c.causes_b).map(|(l, _)| l).collect();
     labels.sort();
@@ -165,7 +189,7 @@ mod tests {
             meta: SessionMeta {
                 process: process.into(), target_fps: None, started: "x".into(), ended_by: "ctrl_c".into(),
                 cpu_name: "cpu".into(), p_cores: 6, e_cores: 8, gpu_name: None, ram_total_mb: 1, qpc_freq: 1.0,
-                label: None,
+                label: None, stabilized: None, power_plan: None,
             },
             frame_series: vec![],
             cpu_series: vec![],
@@ -175,6 +199,7 @@ mod tests {
             worst_frame_ms: 15.0,
             t0: 0.0,
             ac_majority: ac,
+            power_plan: None,
         }
     }
 
